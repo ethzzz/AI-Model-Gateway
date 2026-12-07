@@ -1,0 +1,13 @@
+*
+!Dockerfile
+!package.json
+!package-lock.json
+!index.html
+!vite.config.js
+!main.mjs
+!core.mjs
+!server.mjs
+!admin-sessions.mjs
+!store.mjs
+!src/
+!src/**
