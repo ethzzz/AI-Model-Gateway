@@ -175,9 +175,11 @@ tr:last-child td { border-bottom: 0; }
 td .row-actions { min-width: 100px; }
 td code { font-size: .875rem; }
 .summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; padding: 15px 18px; }
-.summary div { display: grid; gap: 6px; }
+.summary.summary-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.summary div { display: grid; gap: 6px; align-content: start; }
 .summary .muted { font-size: .875rem; }
 .summary strong { font-family: var(--mono); font-size: 1.3rem; }
+.summary small { font-size: .78rem; }
 
 .login { display: grid; grid-template-columns: minmax(340px, 1.05fr) minmax(0, 1fr); min-height: 100dvh; }
 .login-cover {
@@ -278,6 +280,14 @@ dialog::backdrop { background: #1311299c; }
 .route-fallbacks { display: grid; gap: 5px; }
 .route-fallback-item { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: .86rem; }
 .call-inline { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.call-stack { display: grid; gap: 3px; }
+.call-error-code { font-size: .76rem; color: #9e243a; }
+.call-error-msg { color: #9e243a; font-size: .78rem; max-width: 260px; line-height: 1.35; }
+.activity-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 15px; }
+.activity-filters select { width: auto; min-width: 145px; min-height: 36px; padding: 6px 10px; }
+.filter-checkbox { margin: 0; white-space: nowrap; }
+.pagination { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 12px 15px; border-top: 1px solid var(--line); }
+.pagination-actions { display: flex; gap: 6px; }
 
 @media (max-width: 1060px) {
   .sidebar { padding-inline: 12px; }
@@ -301,7 +311,7 @@ dialog::backdrop { background: #1311299c; }
 @media (max-width: 600px) {
   .endpoint, .overview-grid, .playground-grid, .login, .quota-grid, .fallback-row { grid-template-columns: minmax(0, 1fr); }
   .endpoint { padding: 17px; }
-  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+  .metrics, .summary.summary-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
   .metric { min-height: 91px; }
   .topbar, .page { padding-inline: 13px; }
   .page { gap: 15px; }

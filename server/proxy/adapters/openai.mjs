@@ -1,8 +1,22 @@
 import { HttpError } from "../../core.mjs";
 
+function safeTokenCount(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+export function extractUsage(data) {
+  const usage = data?.usage ?? data?.response?.usage;
+  if (!usage || typeof usage !== "object") {
+    return { total: null, input: null, output: null };
+  }
+  const input = safeTokenCount(usage.prompt_tokens ?? usage.input_tokens);
+  const output = safeTokenCount(usage.completion_tokens ?? usage.output_tokens);
+  const total = safeTokenCount(usage.total_tokens) ?? (input !== null && output !== null ? input + output : null);
+  return { total, input, output };
+}
+
 export function totalTokens(data) {
-  const count = data?.usage?.total_tokens ?? data?.response?.usage?.total_tokens;
-  return Number.isSafeInteger(count) && count >= 0 ? count : null;
+  return extractUsage(data).total;
 }
 
 export async function checkUpstream(upstream) {
@@ -81,6 +95,10 @@ export const openaiAdapter = {
     } catch (error) {
       throw upstreamFailure(error, signal);
     }
+  },
+
+  extractUsage(data) {
+    return extractUsage(data);
   },
 
   extractTokens(data) {

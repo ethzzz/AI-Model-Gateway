@@ -53,6 +53,7 @@ export class Store {
 
   recordCall(call) { return this.calls.record(call); }
   listCalls(query) { return this.calls.list(query); }
+  queryCalls(query) { return this.calls.query(query); }
 
   getProjectUsage(projectId, nowMs) { return this.usage.getProjectUsage(projectId, nowMs); }
   recordProjectUsage(projectId, delta, nowMs) { return this.usage.addUsage(projectId, delta, nowMs); }

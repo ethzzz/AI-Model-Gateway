@@ -446,7 +446,11 @@ test("gateway fails over to fallback targets on retryable errors, respects coold
       return response.end(sseBody);
     }
     response.writeHead(200, { "Content-Type": "application/json" });
-    return response.end(JSON.stringify({ model: body.model, source: "backup", usage: { total_tokens: 15 } }));
+    return response.end(JSON.stringify({
+      model: body.model,
+      source: "backup",
+      usage: { prompt_tokens: 5, completion_tokens: 10, total_tokens: 15 },
+    }));
   });
 
   const upstreamOrigin = await listen(upstream);
@@ -520,8 +524,29 @@ test("gateway fails over to fallback targets on retryable errors, respects coold
   assert.equal(badReq.headers.get("x-gateway-fallback"), null);
   assert.equal(hits.length - hitsBeforeBad, 1);
 
-  // Verify call records accurately mark fallback vs primary.
+  // Verify call records accurately mark fallback vs primary, diagnostics, and paginated /admin/calls filtering.
   const state = await callAdmin("/state");
   assert.equal(state.calls.filter((c) => c.fallback === 1 && c.provider === "Backup").length, 3);
   assert.equal(state.calls.filter((c) => c.fallback === 0 && c.provider === "Primary").length, 2);
+  assert.equal(state.summary.fallbacks, 3);
+
+  const badCall = state.calls.find((c) => c.status === 400);
+  assert.equal(badCall.errorCode, "upstream_invalid_request");
+  assert.ok(badCall.errorMessage.includes("上游拒绝了请求"));
+  assert.equal(badCall.upstreamModel, "primary-model");
+
+  const sseCall = state.calls.find((c) => c.tokens === 11);
+  assert.equal(typeof sseCall.ttft, "number");
+  assert.equal(sseCall.upstreamModel, "backup-model");
+
+  const jsonBackupCall = state.calls.find((c) => c.tokens === 15);
+  assert.equal(jsonBackupCall.inputTokens, 5);
+  assert.equal(jsonBackupCall.outputTokens, 10);
+  assert.equal(state.summary.inputTokens, 10);
+  assert.equal(state.summary.outputTokens, 20);
+
+  const fallbackPage = await callAdmin("/calls?fallback=1&limit=2&offset=0");
+  assert.equal(fallbackPage.total, 3);
+  assert.equal(fallbackPage.calls.length, 2);
+  assert.equal(fallbackPage.calls.every((c) => c.fallback === 1), true);
 });

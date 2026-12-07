@@ -47,10 +47,16 @@ export async function proxyModel(
     project: debug && project ? `${project.name} · 调试` : project?.name ?? "管理台调试",
     alias,
     provider: targets[0].provider.name,
+    upstreamModel: targets[0].upstreamModel,
     api,
     status: 200,
+    ttft: null,
     tokens: null,
+    inputTokens: null,
+    outputTokens: null,
     fallback: 0,
+    errorCode: null,
+    errorMessage: null,
   };
 
   const disconnect = new AbortController();
@@ -63,6 +69,7 @@ export async function proxyModel(
       const adapter = resolveAdapter(target.provider);
       const usedFallback = target.isFallback || index > 0;
       call.provider = target.provider.name;
+      call.upstreamModel = target.upstreamModel;
       call.fallback = usedFallback ? 1 : 0;
 
       const remaining = Math.max(1000, Math.min(timeout, deadline - now()));
@@ -75,11 +82,20 @@ export async function proxyModel(
 
         if (input.stream) {
           if (usedFallback) response.setHeader("X-Gateway-Fallback", "1");
-          await streamUpstream(upstream, response, attemptSignal, call, adapter);
+          await streamUpstream(upstream, response, attemptSignal, call, adapter, { startTime, now });
         } else {
           const data = await readUpstreamJson(upstream);
-          call.tokens = adapter.extractTokens(data);
-          if (adapter.isResponseFailed(api, data)) call.status = 502;
+          const usage = typeof adapter.extractUsage === "function"
+            ? adapter.extractUsage(data)
+            : { total: adapter.extractTokens(data), input: null, output: null };
+          call.tokens = usage.total;
+          call.inputTokens = usage.input;
+          call.outputTokens = usage.output;
+          if (adapter.isResponseFailed(api, data)) {
+            call.status = 502;
+            call.errorCode = "upstream_response_failed";
+            call.errorMessage = "上游 Responses 任务执行失败。";
+          }
           if (usedFallback) response.setHeader("X-Gateway-Fallback", "1");
           json(response, upstream.status, data);
         }
@@ -89,6 +105,8 @@ export async function proxyModel(
         if (!response.headersSent) response.removeHeader("X-Gateway-Fallback");
         if (disconnect.signal.aborted) {
           call.status = 499;
+          call.errorCode = "client_disconnected";
+          call.errorMessage = "客户端在响应完成前断开连接。";
           return;
         }
         const failure = upstreamFailure(error, attemptSignal);
@@ -113,6 +131,8 @@ export async function proxyModel(
           continue;
         }
         call.status = failure.status;
+        call.errorCode = failure.code;
+        call.errorMessage = failure.message;
         throw failure;
       }
     }

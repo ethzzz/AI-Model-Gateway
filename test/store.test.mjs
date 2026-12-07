@@ -3,7 +3,20 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { extractUsage } from "../server/proxy/adapters/openai.mjs";
 import { Store } from "../server/store/index.mjs";
+
+test("extractUsage parses Chat Completions and Responses token breakdowns", () => {
+  assert.deepEqual(
+    extractUsage({ usage: { prompt_tokens: 12, completion_tokens: 34, total_tokens: 46 } }),
+    { total: 46, input: 12, output: 34 },
+  );
+  assert.deepEqual(
+    extractUsage({ response: { usage: { input_tokens: 100, output_tokens: 25 } } }),
+    { total: 125, input: 100, output: 25 },
+  );
+  assert.deepEqual(extractUsage({}), { total: null, input: null, output: null });
+});
 
 test("store lists projects with aliases, filters calls, and prunes calls in batches", (context) => {
   const dir = mkdtempSync(join(tmpdir(), "mgw-store-"));
@@ -45,4 +58,8 @@ test("store lists projects with aliases, filters calls, and prunes calls in batc
   assert.equal(store.listCalls({ project: "Beta" }).every((c) => c.project === "Beta"), true);
   assert.equal(store.listCalls({ alias: "chat-b" }).every((c) => c.alias === "chat-b"), true);
   assert.equal(store.listCalls({ limit: 2, offset: 1 }).length, 2);
+
+  const paged = store.queryCalls({ limit: 2, offset: 1 });
+  assert.equal(paged.total, 5);
+  assert.equal(paged.calls.length, 2);
 });

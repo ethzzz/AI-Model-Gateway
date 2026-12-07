@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { HttpError } from "../core.mjs";
 
-export async function streamUpstream(upstream, response, signal, call, adapter) {
+export async function streamUpstream(upstream, response, signal, call, adapter, { startTime, now = Date.now } = {}) {
   if (!upstream.body || !upstream.headers.get("content-type")?.toLowerCase().startsWith("text/event-stream")) {
     await upstream.body?.cancel();
     throw new HttpError(502, "上游未返回 SSE，请检查目标接口的流式支持。", "invalid_upstream_response");
@@ -14,6 +14,9 @@ export async function streamUpstream(upstream, response, signal, call, adapter) 
   const decoder = new TextDecoder();
   let pending = "";
   for await (const chunk of upstream.body) {
+    if (call.ttft === null && chunk.byteLength > 0 && typeof startTime === "number") {
+      call.ttft = Math.max(0, now() - startTime);
+    }
     // Forward the original SSE bytes. Inspect only small events for usage and error status.
     const lines = (pending + decoder.decode(chunk, { stream: true })).split("\n");
     pending = lines.pop();
@@ -22,8 +25,17 @@ export async function streamUpstream(upstream, response, signal, call, adapter) 
       if (!line.startsWith("data:") || line.length > 256 * 1024) continue;
       try {
         const event = JSON.parse(line.slice(5));
-        call.tokens = adapter.extractTokens(event) ?? call.tokens;
-        if (adapter.isStreamError(event)) call.status = 502;
+        const usage = typeof adapter.extractUsage === "function"
+          ? adapter.extractUsage(event)
+          : { total: adapter.extractTokens(event), input: null, output: null };
+        call.tokens = usage.total ?? call.tokens;
+        call.inputTokens = usage.input ?? call.inputTokens;
+        call.outputTokens = usage.output ?? call.outputTokens;
+        if (adapter.isStreamError(event)) {
+          call.status = 502;
+          call.errorCode = "upstream_stream_error";
+          call.errorMessage = "上游在流式响应中途返回错误事件。";
+        }
       } catch {
         // SSE terminators and non-JSON events contain no usage.
       }

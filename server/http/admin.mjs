@@ -64,10 +64,12 @@ function parseCallsQuery(searchParams) {
   } else if (rawStatus && /^\d{3}$/.test(rawStatus)) {
     status = Number(rawStatus);
   }
+  const rawFallback = searchParams.get("fallback");
   return {
     project: searchParams.get("project") || undefined,
     alias: searchParams.get("alias") || undefined,
     status,
+    fallback: rawFallback === "1" || rawFallback === "true" ? true : undefined,
     limit: searchParams.get("limit") || undefined,
     offset: searchParams.get("offset") || undefined,
   };
@@ -82,7 +84,7 @@ export async function handleAdmin(request, response, url, context) {
     return json(response, 200, store.state(context.now?.()));
   }
   if (method === "GET" && pathname === "/admin/calls") {
-    return json(response, 200, { calls: store.listCalls(parseCallsQuery(url.searchParams)) });
+    return json(response, 200, store.queryCalls(parseCallsQuery(url.searchParams)));
   }
   if (method === "POST" && pathname === "/admin/playground") {
     return handlePlayground(await readJson(request, 32 * 1024), response, context);

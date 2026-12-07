@@ -6,7 +6,7 @@ const dateTime = new Intl.DateTimeFormat("zh-CN", {
 });
 
 export function CallTable({ calls, apis, compact = false }) {
-  const columns = compact ? ["项目", "模型别名", "状态", "耗时"] : ["时间", "项目", "模型别名", "供应商", "接口", "状态", "耗时", "Token"];
+  const columns = compact ? ["项目", "模型别名", "状态", "耗时"] : ["时间", "项目", "模型别名", "上游目标", "接口", "状态与诊断", "耗时", "Token"];
   return (
     <Table columns={columns}>
       {calls.map((call) => (
@@ -22,17 +22,46 @@ export function CallTable({ calls, apis, compact = false }) {
           {!compact && (
             <>
               <td>
-                <div className="call-inline">
-                  <span>{call.provider}</span>
-                  {Boolean(call.fallback) && <Badge tone="amber">备选</Badge>}
+                <div className="call-stack">
+                  <div className="call-inline">
+                    <span>{call.provider}</span>
+                    {Boolean(call.fallback) && <Badge tone="amber">备选</Badge>}
+                  </div>
+                  {call.upstreamModel && <small className="muted mono">{call.upstreamModel}</small>}
                 </div>
               </td>
               <td><Badge>{apis[call.api]}</Badge></td>
             </>
           )}
-          <td><Badge tone={call.status < 400 ? "green" : "red"}>{call.status}</Badge></td>
-          <td className={compact ? "muted" : undefined}>{numberFormat.format(call.duration)} ms</td>
-          {!compact && <td className={call.tokens === null ? "muted" : undefined}>{call.tokens === null ? "—" : numberFormat.format(call.tokens)}</td>}
+          <td>
+            <div className="call-stack">
+              <div className="call-inline">
+                <Badge tone={call.status < 400 ? "green" : "red"}>{call.status}</Badge>
+                {!compact && call.errorCode && <code className="call-error-code">{call.errorCode}</code>}
+              </div>
+              {!compact && call.errorMessage && <small className="call-error-msg">{call.errorMessage}</small>}
+            </div>
+          </td>
+          <td className={compact ? "muted" : undefined}>
+            <div className="call-stack">
+              <span>{numberFormat.format(call.duration)} ms</span>
+              {!compact && call.ttft !== null && call.ttft !== undefined && (
+                <small className="muted">首字 {numberFormat.format(call.ttft)} ms</small>
+              )}
+            </div>
+          </td>
+          {!compact && (
+            <td className={call.tokens === null ? "muted" : undefined}>
+              <div className="call-stack">
+                <span>{call.tokens === null ? "—" : numberFormat.format(call.tokens)}</span>
+                {(call.inputTokens !== null && call.inputTokens !== undefined) || (call.outputTokens !== null && call.outputTokens !== undefined) ? (
+                  <small className="muted">
+                    入 {call.inputTokens ?? "—"} / 出 {call.outputTokens ?? "—"}
+                  </small>
+                ) : null}
+              </div>
+            </td>
+          )}
         </tr>
       ))}
     </Table>
