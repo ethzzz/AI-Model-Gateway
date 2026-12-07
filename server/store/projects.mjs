@@ -1,14 +1,21 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { HttpError, requiredText } from "../core.mjs";
+import { HttpError, optionalPositiveInt, requiredText } from "../core.mjs";
 import { digest } from "../crypto.mjs";
+
+const MAX_RPM = 1_000_000;
+const MAX_TOKENS = 1_000_000_000_000;
 
 export class ProjectRepository {
   constructor(db) {
     this.db = db;
   }
 
-  list() {
-    const projects = this.db.all("SELECT id, name, active, keyPreview FROM projects ORDER BY name");
+  list(usageMap = new Map()) {
+    const projects = this.db.all(`
+      SELECT id, name, active, keyPreview, rpmLimit, dailyTokenLimit, monthlyTokenLimit
+      FROM projects
+      ORDER BY name
+    `);
     const links = this.db.all("SELECT projectId, alias FROM project_routes ORDER BY alias");
     const aliasMap = new Map();
     for (const { projectId, alias } of links) {
@@ -22,6 +29,7 @@ export class ProjectRepository {
     return projects.map((project) => ({
       ...project,
       aliases: aliasMap.get(project.id) ?? [],
+      usage: usageMap.get(project.id) ?? { dayRequests: 0, dayTokens: 0, monthRequests: 0, monthTokens: 0 },
     }));
   }
 
@@ -38,6 +46,13 @@ export class ProjectRepository {
     if (input.active !== undefined && typeof input.active !== "boolean") {
       throw new HttpError(400, "项目状态无效。");
     }
+    const rpmLimit = optionalPositiveInt(input.rpmLimit, "每分钟请求上限", MAX_RPM);
+    const dailyTokenLimit = optionalPositiveInt(input.dailyTokenLimit, "每日 Token 上限", MAX_TOKENS);
+    const monthlyTokenLimit = optionalPositiveInt(input.monthlyTokenLimit, "每月 Token 上限", MAX_TOKENS);
+    if (dailyTokenLimit !== null && monthlyTokenLimit !== null && dailyTokenLimit > monthlyTokenLimit) {
+      throw new HttpError(400, "每日 Token 上限不能高于每月 Token 上限。");
+    }
+
     const aliases = new Set(input.aliases);
     const active = input.active === false ? 0 : 1;
     const key = editing ? null : this.newKey();
@@ -48,12 +63,20 @@ export class ProjectRepository {
         }
       }
       if (editing) {
-        if (!this.db.run("UPDATE projects SET name = ?, active = ? WHERE id = ?", name, active, id).changes) {
+        const result = this.db.run(`
+          UPDATE projects
+          SET name = ?, active = ?, rpmLimit = ?, dailyTokenLimit = ?, monthlyTokenLimit = ?
+          WHERE id = ?
+        `, name, active, rpmLimit, dailyTokenLimit, monthlyTokenLimit, id);
+        if (!result.changes) {
           throw new HttpError(404, "项目不存在。");
         }
         this.db.run("DELETE FROM project_routes WHERE projectId = ?", id);
       } else {
-        this.db.run("INSERT INTO projects VALUES (?, ?, ?, ?, ?)", id, name, active, key.hash, key.preview);
+        this.db.run(`
+          INSERT INTO projects (id, name, active, keyHash, keyPreview, rpmLimit, dailyTokenLimit, monthlyTokenLimit)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `, id, name, active, key.hash, key.preview, rpmLimit, dailyTokenLimit, monthlyTokenLimit);
       }
       for (const alias of aliases) this.db.run("INSERT INTO project_routes VALUES (?, ?)", id, alias);
       return key ? { id, apiKey: key.secret } : { id };
@@ -76,11 +99,19 @@ export class ProjectRepository {
 
   authenticate(key) {
     if (!/^mgw_[\w-]{43}$/.test(key)) return null;
-    return this.db.get("SELECT id, name FROM projects WHERE keyHash = ? AND active = 1", digest(key).toString("hex"));
+    return this.db.get(`
+      SELECT id, name, rpmLimit, dailyTokenLimit, monthlyTokenLimit
+      FROM projects
+      WHERE keyHash = ? AND active = 1
+    `, digest(key).toString("hex"));
   }
 
   getActive(id) {
-    return this.db.get("SELECT id, name FROM projects WHERE id = ? AND active = 1", id);
+    return this.db.get(`
+      SELECT id, name, rpmLimit, dailyTokenLimit, monthlyTokenLimit
+      FROM projects
+      WHERE id = ? AND active = 1
+    `, id);
   }
 
   models(id) {

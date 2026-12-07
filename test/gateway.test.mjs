@@ -312,3 +312,95 @@ test("console sessions are isolated to the configured HTTPS origin and expire or
   assert.equal((await request("/admin/state", { headers: { Cookie: second } })).status, 401);
   assert.equal((await request("/admin/state", { headers: { Host: "www.example.test", Authorization: "Bearer " + token } })).status, 200);
 });
+
+test("gateway enforces project RPM and daily token quotas over HTTP with standard headers", async (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "mgw-http-quota-"));
+  const store = new Store(directory, "55".repeat(32));
+  const adminToken = "test-only-quota-admin-secret";
+  let currentTime = Date.UTC(2026, 11, 8, 1, 0, 0);
+  const gateway = createGateway({ store, adminToken, now: () => currentTime });
+
+  const upstream = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ model: body.model, usage: { total_tokens: 60 } }));
+  });
+
+  const upstreamOrigin = await listen(upstream);
+  const origin = await listen(gateway);
+  context.after(async () => {
+    await close(gateway);
+    await close(upstream);
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  const callAdmin = async (path, method = "GET", data) => {
+    const res = await fetch(new URL(`/admin${path}`, origin), {
+      method,
+      headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+      body: data === undefined ? undefined : JSON.stringify(data),
+    });
+    return res.json();
+  };
+
+  const provider = await callAdmin("/providers", "POST", { name: "Mock", preset: "custom", baseUrl: `${upstreamOrigin}/v1` });
+  await callAdmin("/routes", "POST", { alias: "chat", api: "chat/completions", providerId: provider.id, upstreamModel: "m1" });
+  const project = await callAdmin("/projects", "POST", {
+    name: "QuotaApp",
+    aliases: ["chat"],
+    rpmLimit: 2,
+    dailyTokenLimit: 100,
+    monthlyTokenLimit: 500,
+  });
+
+  const sendChat = () => fetch(new URL("/v1/chat/completions", origin), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${project.apiKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "chat", messages: [{ role: "user", content: "hi" }] }),
+  });
+
+  // 1st request succeeds (60 tokens used, 1 RPM remaining).
+  const first = await sendChat();
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get("x-ratelimit-limit-requests"), "2");
+  assert.equal(first.headers.get("x-ratelimit-remaining-requests"), "1");
+  assert.equal(first.headers.get("x-quota-limit-tokens-day"), "100");
+  assert.equal(first.headers.get("x-quota-remaining-tokens-day"), "100");
+
+  // 2nd request succeeds (60 -> 120 tokens used, 0 RPM remaining).
+  currentTime += 5_000;
+  const second = await sendChat();
+  assert.equal(second.status, 200);
+  assert.equal(second.headers.get("x-ratelimit-remaining-requests"), "0");
+  assert.equal(second.headers.get("x-quota-remaining-tokens-day"), "40");
+
+  // 3rd request blocked by daily token budget (120 >= 100).
+  currentTime += 5_000;
+  const third = await sendChat();
+  assert.equal(third.status, 429);
+  assert.equal((await third.json()).error.code, "project_daily_token_limit_exceeded");
+  assert.equal(third.headers.get("x-quota-remaining-tokens-day"), "0");
+
+  // State reflects persisted usage.
+  const state = await callAdmin("/state");
+  const projState = state.projects.find((p) => p.id === project.id);
+  assert.equal(projState.usage.dayTokens, 120);
+  assert.equal(projState.usage.monthTokens, 120);
+  assert.equal(projState.usage.dayRequests, 2);
+
+  // Raise daily limit and hit RPM limit within the same 60s window.
+  await callAdmin(`/projects/${project.id}`, "PATCH", {
+    name: "QuotaApp",
+    aliases: ["chat"],
+    rpmLimit: 2,
+    dailyTokenLimit: 500,
+    monthlyTokenLimit: 500,
+  });
+  const rpmBlocked = await sendChat();
+  assert.equal(rpmBlocked.status, 429);
+  assert.equal((await rpmBlocked.json()).error.code, "project_rpm_limit_exceeded");
+  assert.ok(Number(rpmBlocked.headers.get("retry-after")) >= 1);
+});

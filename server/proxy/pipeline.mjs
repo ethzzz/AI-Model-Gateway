@@ -5,7 +5,7 @@ import { checkUpstream, readUpstreamJson, upstreamFailure } from "./adapters/ope
 import { streamUpstream } from "./sse.mjs";
 
 export async function proxyModel(
-  { store, logger, hooks = [] },
+  { store, logger, hooks = [], now = Date.now },
   response,
   input,
   api,
@@ -23,14 +23,15 @@ export async function proxyModel(
     throw new HttpError(400, `此别名使用 ${APIS[route.api]} 接口，请请求 /v1/${route.api}。`, "model_endpoint_mismatch");
   }
 
-  const context = { alias, api, route, project, input, debug, requestId };
+  const context = { alias, api, route, project, input, debug, requestId, response };
   for (const hook of hooks) {
     await hook(context);
   }
 
   const adapter = resolveAdapter(route.provider);
+  const startTime = now();
   const call = {
-    time: Date.now(),
+    time: startTime,
     project: debug && project ? `${project.name} · 调试` : project?.name ?? "管理台调试",
     alias,
     provider: route.provider.name,
@@ -66,10 +67,18 @@ export async function proxyModel(
     throw failure;
   } finally {
     response.off("close", onClose);
+    const finishedAt = now();
     try {
-      store.recordCall({ ...call, duration: Date.now() - call.time });
+      store.recordCall({ ...call, duration: Math.max(0, finishedAt - startTime) });
     } catch (error) {
       logger?.error("record_call_failed", error, { requestId, alias, api });
+    }
+    if (project && !debug && typeof store.recordProjectUsage === "function") {
+      try {
+        store.recordProjectUsage(project.id, { requests: 1, tokens: call.tokens ?? 0 }, finishedAt);
+      } catch (error) {
+        logger?.error("record_project_usage_failed", error, { requestId, projectId: project.id, alias });
+      }
     }
   }
 }

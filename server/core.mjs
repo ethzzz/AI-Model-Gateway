@@ -12,10 +12,11 @@ export const APIS = {
 };
 
 export class HttpError extends Error {
-  constructor(status, message, code = "invalid_request") {
+  constructor(status, message, code = "invalid_request", headers = null) {
     super(message);
     this.status = status;
     this.code = code;
+    this.headers = headers;
   }
 }
 
@@ -24,6 +25,15 @@ export function requiredText(value, label, maxLength) {
     throw new HttpError(400, `${label}需要填写，最多 ${maxLength} 个字符。`);
   }
   return value.trim();
+}
+
+export function optionalPositiveInt(value, label, max) {
+  if (value === undefined || value === null || value === "") return null;
+  const parsed = typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value.trim()) : value;
+  if (typeof parsed !== "number" || !Number.isSafeInteger(parsed) || parsed < 1 || parsed > max) {
+    throw new HttpError(400, `${label}必须为 1–${max} 之间的整数，或留空表示不限。`);
+  }
+  return parsed;
 }
 
 export function providerUrl(value) {

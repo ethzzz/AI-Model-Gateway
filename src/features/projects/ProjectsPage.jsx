@@ -1,5 +1,49 @@
+import { numberFormat } from "../../shared/format.js";
 import { Button, ViewLink } from "../../shared/ui/Buttons.jsx";
 import { Badge, Empty, Heading, Panel, Table } from "../../shared/ui/Content.jsx";
+
+function BudgetBar({ label, used, limit }) {
+  const ratio = Math.min(100, Math.round((used / limit) * 100));
+  const tone = used >= limit ? "danger" : ratio >= 80 ? "warn" : "";
+  return (
+    <div className="quota-item">
+      <div className="quota-meta">
+        <span className="muted">{label}</span>
+        <code>{numberFormat.format(used)} / {numberFormat.format(limit)}</code>
+      </div>
+      <div className="quota-track" role="progressbar" aria-valuenow={ratio} aria-valuemin={0} aria-valuemax={100}>
+        <div className={`quota-fill ${tone}`} style={{ width: `${ratio}%` }} />
+      </div>
+    </div>
+  );
+}
+
+function ProjectQuotaCell({ project }) {
+  const { rpmLimit, dailyTokenLimit, monthlyTokenLimit } = project;
+  const usage = project.usage ?? { dayTokens: 0, monthTokens: 0 };
+  const hasLimit = rpmLimit !== null || dailyTokenLimit !== null || monthlyTokenLimit !== null;
+
+  if (!hasLimit) {
+    return (
+      <div className="quota-summary">
+        <span className="muted">不限</span>
+        {(usage.dayTokens > 0 || usage.monthTokens > 0) && (
+          <small className="muted">
+            日 {numberFormat.format(usage.dayTokens)} · 月 {numberFormat.format(usage.monthTokens)}
+          </small>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="quota-summary">
+      {rpmLimit !== null && <Badge tone="mono">RPM {numberFormat.format(rpmLimit)}</Badge>}
+      {dailyTokenLimit !== null && <BudgetBar label="今日" used={usage.dayTokens} limit={dailyTokenLimit} />}
+      {monthlyTokenLimit !== null && <BudgetBar label="本月" used={usage.monthTokens} limit={monthlyTokenLimit} />}
+    </div>
+  );
+}
 
 export function ProjectsPage({ state, openDialog }) {
   const add = state.routes.length > 0
@@ -11,12 +55,13 @@ export function ProjectsPage({ state, openDialog }) {
       <Heading view="projects" action={add} />
       <Panel>
         {state.projects.length ? (
-          <Table columns={["项目", "密钥标识", "允许调用的别名", "状态", "操作"]}>
+          <Table columns={["项目", "密钥标识", "允许调用的别名", "限流 / 预算", "状态", "操作"]}>
             {state.projects.map((project) => (
               <tr key={project.id}>
                 <td><strong>{project.name}</strong></td>
                 <td><code>{project.keyPreview}</code></td>
                 <td><div className="badge-list">{project.aliases.map((alias) => <Badge key={alias} tone="violet mono">{alias}</Badge>)}</div></td>
+                <td><ProjectQuotaCell project={project} /></td>
                 <td><Badge tone={project.active ? "green" : ""}>{project.active ? "启用" : "停用"}</Badge></td>
                 <td><div className="row-actions">
                   <Button tone="quiet" onClick={() => openDialog({ kind: "access", project })}>接入示例</Button>

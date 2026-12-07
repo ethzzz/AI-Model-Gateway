@@ -4,6 +4,7 @@ import { createAdminSessions } from "../auth/admin-sessions.mjs";
 import { HttpError } from "../core.mjs";
 import { digest } from "../crypto.mjs";
 import { createLogger } from "../logger.mjs";
+import { createQuotaGuard } from "../proxy/quota.mjs";
 import { handleAdmin, handleAdminSession } from "./admin.mjs";
 import { json, readBearer, securityHeaders } from "./response.mjs";
 import { loadFrontend } from "./static.mjs";
@@ -14,7 +15,7 @@ export function createGateway({
   adminToken,
   timeout = 180_000,
   adminSessionOrigin,
-  now,
+  now = Date.now,
   logger = createLogger(),
   proxyHooks = [],
   distDir,
@@ -22,6 +23,7 @@ export function createGateway({
   const sessions = createAdminSessions(adminSessionOrigin, now);
   const adminDigest = digest(adminToken);
   const files = loadFrontend(distDir);
+  const hooks = [createQuotaGuard({ store, now }), ...proxyHooks];
 
   return createServer({ requestTimeout: 30_000 }, async (request, response) => {
     const requestId = typeof request.headers["x-request-id"] === "string" && /^[\w.-]{1,64}$/.test(request.headers["x-request-id"])
@@ -62,7 +64,8 @@ export function createGateway({
           store,
           timeout,
           logger,
-          hooks: proxyHooks,
+          hooks,
+          now,
           requestId,
         });
       }
@@ -71,7 +74,8 @@ export function createGateway({
           store,
           timeout,
           logger,
-          hooks: proxyHooks,
+          hooks,
+          now,
           requestId,
         });
       }
@@ -83,6 +87,11 @@ export function createGateway({
         logger.error("request_failed", error, { requestId, method, pathname });
       }
       if (response.headersSent) return response.destroy();
+      if (known && error.headers) {
+        for (const [name, value] of Object.entries(error.headers)) {
+          response.setHeader(name, value);
+        }
+      }
       if (error.status === 401) response.setHeader("WWW-Authenticate", "Bearer");
       json(response, known ? error.status : 500, {
         error: {

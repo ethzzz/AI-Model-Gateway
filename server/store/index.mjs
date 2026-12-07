@@ -4,6 +4,7 @@ import { CallRepository } from "./calls.mjs";
 import { ProjectRepository } from "./projects.mjs";
 import { ProviderRepository } from "./providers.mjs";
 import { RouteRepository } from "./routes.mjs";
+import { UsageRepository } from "./usage.mjs";
 
 export class Store {
   constructor(directory, masterKey, options = {}) {
@@ -12,6 +13,7 @@ export class Store {
     this.routes = new RouteRepository(this.database, this.providers);
     this.projects = new ProjectRepository(this.database);
     this.calls = new CallRepository(this.database, options.calls);
+    this.usage = new UsageRepository(this.database);
   }
 
   get schemaVersion() {
@@ -22,15 +24,15 @@ export class Store {
     this.database.close();
   }
 
-  state() {
+  state(nowMs = Date.now()) {
     return {
       presets: PROVIDERS,
       apis: APIS,
       providers: this.providers.list(),
       routes: this.routes.list(),
-      projects: this.projects.list(),
+      projects: this.projects.list(this.usage.listCurrentUsage(nowMs)),
       calls: this.calls.list({ limit: 100 }),
-      summary: this.calls.summary(),
+      summary: this.calls.summary(nowMs - 86_400_000),
     };
   }
 
@@ -51,4 +53,7 @@ export class Store {
 
   recordCall(call) { return this.calls.record(call); }
   listCalls(query) { return this.calls.list(query); }
+
+  getProjectUsage(projectId, nowMs) { return this.usage.getProjectUsage(projectId, nowMs); }
+  recordProjectUsage(projectId, delta, nowMs) { return this.usage.addUsage(projectId, delta, nowMs); }
 }

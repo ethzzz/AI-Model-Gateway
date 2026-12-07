@@ -79,7 +79,7 @@ export async function handleAdmin(request, response, url, context) {
   const pathname = url.pathname;
 
   if (method === "GET" && pathname === "/admin/state") {
-    return json(response, 200, store.state());
+    return json(response, 200, store.state(context.now?.()));
   }
   if (method === "GET" && pathname === "/admin/calls") {
     return json(response, 200, { calls: store.listCalls(parseCallsQuery(url.searchParams)) });

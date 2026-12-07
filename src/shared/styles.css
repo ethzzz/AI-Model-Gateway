@@ -255,6 +255,16 @@ dialog::backdrop { background: #1311299c; }
 .playground-output { padding: 15px; min-height: 190px; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: .925rem; line-height: 1.65; }
 .toast { position: fixed; z-index: 2; bottom: 18px; right: 18px; max-width: min(88vw, 380px); background: var(--dark); color: white; padding: 12px 17px; border-radius: 10px; box-shadow: 0 4px 14px #22203430; }
 .toast.danger-toast { background: #9e243a; }
+.quota-fields { border: 1px solid var(--line); border-radius: 10px; padding: 12px; display: grid; gap: 10px; }
+.quota-fields legend { padding: 0 6px; font-size: .86rem; font-weight: 600; color: var(--muted); }
+.quota-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.quota-summary { display: grid; gap: 6px; min-width: 150px; }
+.quota-item { display: grid; gap: 3px; }
+.quota-meta { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: .78rem; }
+.quota-track { height: 5px; border-radius: 999px; background: var(--line); overflow: hidden; }
+.quota-fill { height: 100%; border-radius: 999px; background: var(--accent); transition: width .2s ease; }
+.quota-fill.warn { background: #d97706; }
+.quota-fill.danger { background: #dc2626; }
 
 @media (max-width: 1060px) {
   .sidebar { padding-inline: 12px; }
@@ -276,7 +286,7 @@ dialog::backdrop { background: #1311299c; }
   .page { padding-top: 20px; }
 }
 @media (max-width: 600px) {
-  .endpoint, .overview-grid, .playground-grid, .login { grid-template-columns: minmax(0, 1fr); }
+  .endpoint, .overview-grid, .playground-grid, .login, .quota-grid { grid-template-columns: minmax(0, 1fr); }
   .endpoint { padding: 17px; }
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
   .metric { min-height: 91px; }

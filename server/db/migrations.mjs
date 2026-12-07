@@ -55,6 +55,24 @@ export const MIGRATIONS = [
       CREATE INDEX IF NOT EXISTS idx_calls_alias ON calls(alias);
     `,
   },
+  {
+    version: 3,
+    name: "project_quotas_and_usage",
+    sql: `
+      ALTER TABLE projects ADD COLUMN rpmLimit INTEGER;
+      ALTER TABLE projects ADD COLUMN dailyTokenLimit INTEGER;
+      ALTER TABLE projects ADD COLUMN monthlyTokenLimit INTEGER;
+      CREATE TABLE IF NOT EXISTS project_usage (
+        projectId TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        periodType TEXT NOT NULL,
+        periodKey TEXT NOT NULL,
+        requests INTEGER NOT NULL DEFAULT 0,
+        tokens INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (projectId, periodType, periodKey)
+      );
+      CREATE INDEX IF NOT EXISTS idx_project_usage_period ON project_usage(periodType, periodKey);
+    `,
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS.at(-1).version;
