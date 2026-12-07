@@ -5,6 +5,19 @@ import { Dialog } from "../../shared/ui/Dialog.jsx";
 import { Field, FormDialog } from "../../shared/ui/Form.jsx";
 
 function exampleCode(route) {
+  if (route.api === "messages") {
+    const body = { model: route.alias, max_tokens: 1024, messages: [{ role: "user", content: "你好" }] };
+    return `const response = await fetch(${JSON.stringify(`${baseUrl}/${route.api}`)}, {
+  method: "POST",
+  headers: {
+    "x-api-key": process.env.GATEWAY_PROJECT_KEY,
+    "anthropic-version": "2023-06-01",
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify(${JSON.stringify(body)}),
+});
+console.log(await response.json());`;
+  }
   const body = route.api === "chat/completions"
     ? { model: route.alias, messages: [{ role: "user", content: "你好" }] }
     : { model: route.alias, input: "你好" };

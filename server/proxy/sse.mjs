@@ -28,9 +28,13 @@ export async function streamUpstream(upstream, response, signal, call, adapter, 
         const usage = typeof adapter.extractUsage === "function"
           ? adapter.extractUsage(event)
           : { total: adapter.extractTokens(event), input: null, output: null };
-        call.tokens = usage.total ?? call.tokens;
         call.inputTokens = usage.input ?? call.inputTokens;
         call.outputTokens = usage.output ?? call.outputTokens;
+        if (usage.total !== null) {
+          call.tokens = usage.total;
+        } else if (call.inputTokens !== null || call.outputTokens !== null) {
+          call.tokens = (call.inputTokens ?? 0) + (call.outputTokens ?? 0);
+        }
         if (adapter.isStreamError(event)) {
           call.status = 502;
           call.errorCode = "upstream_stream_error";

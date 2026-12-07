@@ -39,3 +39,10 @@ export async function readJson(request, limit = 8 * 1024 * 1024) {
 export function readBearer(request) {
   return /^Bearer (\S+)$/i.exec(request.headers.authorization ?? "")?.[1] ?? "";
 }
+
+export function readApiKey(request) {
+  const bearer = readBearer(request);
+  if (bearer) return bearer;
+  const apiKey = request.headers["x-api-key"];
+  return typeof apiKey === "string" ? apiKey.trim() : "";
+}

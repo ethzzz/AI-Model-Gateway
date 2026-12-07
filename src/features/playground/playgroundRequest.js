@@ -1,7 +1,25 @@
 export function examples(api, withTool = false) {
   const messages = [{ role: "user", content: "请只回复 OK。" }];
-  const payload = api === "embeddings" ? { input: "模型网关连通性测试" }
-    : api === "responses" ? { input: messages[0].content } : { messages };
+  let payload;
+  if (api === "embeddings") {
+    payload = { input: "模型网关连通性测试" };
+  } else if (api === "responses") {
+    payload = { input: messages[0].content };
+  } else if (api === "messages") {
+    payload = { max_tokens: 256, messages };
+    if (withTool) {
+      payload.messages = [{ role: "user", content: "请调用 lookup_city 查询上海的城市信息。" }];
+      payload.tools = [{
+        name: "lookup_city",
+        description: "按名称查询城市信息",
+        input_schema: { type: "object", properties: { city: { type: "string" } }, required: ["city"] },
+      }];
+    }
+    return JSON.stringify(payload, null, 2);
+  } else {
+    payload = { messages };
+  }
+
   if (withTool) {
     payload.messages = [{ role: "user", content: "请调用 lookup_city 查询上海的城市信息。" }];
     payload.tools = [{
@@ -17,11 +35,13 @@ export function examples(api, withTool = false) {
   return JSON.stringify(payload, null, 2);
 }
 
-export function readPayload(mode, fields) {
+export function readPayload(mode, fields, api = "chat/completions") {
   if (mode === "text") {
     const content = fields.get("prompt").trim();
     if (!content) throw new Error("请输入消息。");
-    return { messages: [{ role: "user", content }], stream: fields.has("stream") };
+    const payload = { messages: [{ role: "user", content }], stream: fields.has("stream") };
+    if (api === "messages") payload.max_tokens = 1024;
+    return payload;
   }
 
   let payload;

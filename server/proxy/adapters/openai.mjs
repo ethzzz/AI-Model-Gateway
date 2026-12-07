@@ -65,7 +65,10 @@ export const openaiAdapter = {
   id: "openai-compatible",
 
   fetch(provider, path, signal, data) {
-    const headers = { Accept: data?.stream ? "text/event-stream" : "application/json" };
+    const headers = {
+      ...(provider.customHeaders ?? {}),
+      Accept: data?.stream ? "text/event-stream" : "application/json",
+    };
     if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
     if (data) headers["Content-Type"] = "application/json";
     return fetch(`${provider.baseUrl}/${path}`, {

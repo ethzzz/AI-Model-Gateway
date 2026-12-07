@@ -1,14 +1,17 @@
 export const PROVIDERS = {
-  deepseek: { name: "DeepSeek", baseUrl: "https://api.deepseek.com", example: "deepseek-flash" },
-  openai: { name: "OpenAI", baseUrl: "https://api.openai.com/v1" },
-  gemini: { name: "Google Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai" },
-  custom: { name: "自定义 · OpenAI 兼容" },
+  deepseek: { name: "DeepSeek", baseUrl: "https://api.deepseek.com", example: "deepseek-flash", protocol: "openai-compatible" },
+  openai: { name: "OpenAI", baseUrl: "https://api.openai.com/v1", protocol: "openai-compatible" },
+  gemini: { name: "Google Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", protocol: "openai-compatible" },
+  anthropic: { name: "Anthropic", baseUrl: "https://api.anthropic.com/v1", example: "claude-sonnet-4-5", protocol: "anthropic" },
+  custom: { name: "自定义 · OpenAI 兼容", protocol: "openai-compatible" },
+  custom_anthropic: { name: "自定义 · Anthropic 兼容", protocol: "anthropic" },
 };
 
 export const APIS = {
   "chat/completions": "Chat Completions",
   responses: "Responses",
   embeddings: "Embeddings",
+  messages: "Anthropic Messages",
 };
 
 export class HttpError extends Error {
@@ -49,7 +52,7 @@ export function providerUrl(value) {
   if (
     (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopback))
     || url.username || url.password || url.search || url.hash
-    || /\/(chat\/completions|embeddings|responses|models)\/?$/.test(url.pathname)
+    || /\/(chat\/completions|embeddings|responses|messages|models)\/?$/.test(url.pathname)
   ) {
     throw new HttpError(400, invalidUrl);
   }

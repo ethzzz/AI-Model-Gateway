@@ -16,7 +16,7 @@ export async function proxyModel(
   response,
   input,
   api,
-  { project, timeout, debug = false, requestId },
+  { project, timeout, debug = false, requestId, requestHeaders = {} },
 ) {
   const alias = requiredText(input.model, "模型别名", 64);
   if (input.stream !== undefined && typeof input.stream !== "boolean") {
@@ -77,7 +77,7 @@ export async function proxyModel(
 
       try {
         const payload = adapter.buildPayload(input, target.upstreamModel);
-        const upstream = await adapter.fetch(target.provider, api, attemptSignal, payload);
+        const upstream = await adapter.fetch(target.provider, api, attemptSignal, payload, requestHeaders);
         await checkUpstream(upstream);
 
         if (input.stream) {

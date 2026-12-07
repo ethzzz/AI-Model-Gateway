@@ -89,7 +89,7 @@ export function PlaygroundPage({ state, request }) {
 }
 
 function PlaygroundForm({ route, pending, send, stop }) {
-  const chat = route.api === "chat/completions";
+  const chat = route.api === "chat/completions" || route.api === "messages";
   const [mode, setMode] = useState(chat ? "text" : "json");
   const [source, setSource] = useState(() => examples(route.api));
   const [error, setError] = useState("");
@@ -98,7 +98,7 @@ function PlaygroundForm({ route, pending, send, stop }) {
     event.preventDefault();
     setError("");
     try {
-      const payload = readPayload(mode, new FormData(event.currentTarget));
+      const payload = readPayload(mode, new FormData(event.currentTarget), route.api);
       void send(payload);
     } catch (error) {
       setError(error.message);

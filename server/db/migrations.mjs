@@ -101,6 +101,13 @@ export const MIGRATIONS = [
       CREATE INDEX IF NOT EXISTS idx_calls_status ON calls(status);
     `,
   },
+  {
+    version: 6,
+    name: "provider_custom_headers",
+    sql: `
+      ALTER TABLE providers ADD COLUMN customHeaders TEXT;
+    `,
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS.at(-1).version;

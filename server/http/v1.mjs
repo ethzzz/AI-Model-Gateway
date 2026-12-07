@@ -1,10 +1,10 @@
 import { APIS, HttpError } from "../core.mjs";
 import { proxyModel } from "../proxy/pipeline.mjs";
-import { json, readBearer, readJson } from "./response.mjs";
+import { json, readApiKey, readJson } from "./response.mjs";
 
 export async function handleV1(request, response, pathname, context) {
   const { store, timeout, requestId } = context;
-  const project = store.authenticateProject(readBearer(request));
+  const project = store.authenticateProject(readApiKey(request));
   if (!project) throw new HttpError(401, "项目密钥无效或项目已停用。", "invalid_api_key");
 
   const method = request.method;
@@ -21,7 +21,12 @@ export async function handleV1(request, response, pathname, context) {
   const api = pathname.slice("/v1/".length);
   if (method === "POST" && Object.hasOwn(APIS, api)) {
     const input = await readJson(request);
-    return proxyModel(context, response, input, api, { project, timeout, requestId });
+    return proxyModel(context, response, input, api, {
+      project,
+      timeout,
+      requestId,
+      requestHeaders: request.headers,
+    });
   }
 
   throw new HttpError(404, "接口不存在。", "not_found");

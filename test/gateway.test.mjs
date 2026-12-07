@@ -550,3 +550,141 @@ test("gateway fails over to fallback targets on retryable errors, respects coold
   assert.equal(fallbackPage.calls.length, 2);
   assert.equal(fallbackPage.calls.every((c) => c.fallback === 1), true);
 });
+
+test("gateway proxies Anthropic /v1/messages with x-api-key auth, custom headers, and SSE token accumulation", async (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "mgw-http-anthropic-"));
+  const store = new Store(directory, "99".repeat(32));
+  const adminToken = "test-only-anthropic-admin-secret";
+  const gateway = createGateway({ store, adminToken });
+
+  const received = [];
+  const anthropicSse = [
+    `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { id: "msg_1", usage: { input_tokens: 18 } } })}\n\n`,
+    `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", delta: { type: "text_delta", text: "你好" } })}\n\n`,
+    `event: message_delta\ndata: ${JSON.stringify({ type: "message_delta", usage: { output_tokens: 22 } })}\n\n`,
+    `event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`,
+  ].join("");
+
+  const upstream = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : null;
+    received.push({ url: request.url, headers: request.headers, body });
+
+    if (request.url.endsWith("/models")) {
+      response.writeHead(200, { "Content-Type": "application/json" });
+      return response.end(JSON.stringify({ data: [{ id: "claude-sonnet-4-5" }] }));
+    }
+    if (body?.stream) {
+      response.writeHead(200, { "Content-Type": "text/event-stream" });
+      return response.end(anthropicSse);
+    }
+    response.writeHead(200, { "Content-Type": "application/json" });
+    return response.end(JSON.stringify({
+      id: "msg_json",
+      type: "message",
+      model: body.model,
+      content: [{ type: "text", text: "OK" }],
+      usage: { input_tokens: 20, output_tokens: 30 },
+    }));
+  });
+
+  const upstreamOrigin = await listen(upstream);
+  const origin = await listen(gateway);
+  context.after(async () => {
+    await close(gateway);
+    await close(upstream);
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  const callAdmin = async (path, method = "GET", data) => {
+    const res = await fetch(new URL(`/admin${path}`, origin), {
+      method,
+      headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+      body: data === undefined ? undefined : JSON.stringify(data),
+    });
+    return res.json();
+  };
+
+  const claude = await callAdmin("/providers", "POST", {
+    name: "Claude Upstream",
+    preset: "custom_anthropic",
+    baseUrl: `${upstreamOrigin}/anthropic/v1`,
+    apiKey: "sk-ant-upstream-secret",
+    customHeaders: { "X-Team": "core-ai" },
+  });
+  const models = await callAdmin(`/providers/${claude.id}/models`);
+  assert.deepEqual(models.models, ["claude-sonnet-4-5"]);
+  assert.equal(received.at(-1).headers["x-api-key"], "sk-ant-upstream-secret");
+  assert.equal(received.at(-1).headers["anthropic-version"], "2023-06-01");
+  assert.equal(received.at(-1).headers["x-team"], "core-ai");
+  assert.equal(received.at(-1).headers.authorization, undefined);
+
+  await callAdmin("/routes", "POST", {
+    alias: "claude-default",
+    api: "messages",
+    providerId: claude.id,
+    upstreamModel: "claude-sonnet-4-5",
+  });
+  const project = await callAdmin("/projects", "POST", {
+    name: "ClaudeCode",
+    aliases: ["claude-default"],
+    dailyTokenLimit: 1000,
+  });
+
+  // Authenticate using Anthropic's x-api-key header (like Claude Code / Anthropic SDK).
+  const jsonRes = await fetch(new URL("/v1/messages", origin), {
+    method: "POST",
+    headers: {
+      "x-api-key": project.apiKey,
+      "anthropic-version": "2023-06-01",
+      "anthropic-beta": "prompt-caching-2024-07-31",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model: "claude-default",
+      max_tokens: 128,
+      messages: [{ role: "user", content: "hi" }],
+    }),
+  });
+  assert.equal(jsonRes.status, 200);
+  assert.equal((await jsonRes.json()).model, "claude-sonnet-4-5");
+  assert.equal(received.at(-1).url, "/anthropic/v1/messages");
+  assert.equal(received.at(-1).headers["x-api-key"], "sk-ant-upstream-secret");
+  assert.equal(received.at(-1).headers["anthropic-beta"], "prompt-caching-2024-07-31");
+  assert.equal(received.at(-1).headers["x-team"], "core-ai");
+
+  // Streamed Anthropic SSE accumulates input_tokens (message_start) + output_tokens (message_delta).
+  const sseRes = await fetch(new URL("/v1/messages", origin), {
+    method: "POST",
+    headers: {
+      "x-api-key": project.apiKey,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model: "claude-default",
+      max_tokens: 128,
+      stream: true,
+      messages: [{ role: "user", content: "stream" }],
+    }),
+  });
+  assert.equal(sseRes.status, 200);
+  assert.equal(await sseRes.text(), anthropicSse);
+
+  const state = await callAdmin("/state");
+  const sseCall = state.calls[0];
+  assert.equal(sseCall.inputTokens, 18);
+  assert.equal(sseCall.outputTokens, 22);
+  assert.equal(sseCall.tokens, 40);
+  assert.equal(typeof sseCall.ttft, "number");
+
+  const jsonCall = state.calls[1];
+  assert.equal(jsonCall.inputTokens, 20);
+  assert.equal(jsonCall.outputTokens, 30);
+  assert.equal(jsonCall.tokens, 50);
+
+  // Project usage reflects both JSON (50) and SSE (40) = 90 tokens.
+  const projState = state.projects.find((p) => p.id === project.id);
+  assert.equal(projState.usage.dayTokens, 90);
+});
