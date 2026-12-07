@@ -10,7 +10,7 @@
     "dev": "vite",
     "build": "vite build",
     "start": "node main.mjs",
-    "test": "npm run build && node --test"
+    "test": "npm run build && node --test test/*.test.mjs"
   },
   "dependencies": {
     "react": "19.3.1",

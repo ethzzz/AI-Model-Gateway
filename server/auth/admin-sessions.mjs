@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { HttpError } from "./core.mjs";
-import { digest } from "./store.mjs";
+import { HttpError } from "../core.mjs";
+import { digest } from "../crypto.mjs";
 
 const COOKIE = "__Host-mgw_console";
 const TTL_SECONDS = 8 * 60 * 60;

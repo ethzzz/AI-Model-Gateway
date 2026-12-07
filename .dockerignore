@@ -5,9 +5,7 @@
 !index.html
 !vite.config.js
 !main.mjs
-!core.mjs
-!server.mjs
-!admin-sessions.mjs
-!store.mjs
+!server/
+!server/**
 !src/
 !src/**

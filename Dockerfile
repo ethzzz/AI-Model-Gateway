@@ -17,7 +17,8 @@ ENV NODE_ENV=production \
     PORT=4178
 
 RUN install -d -m 0700 -o node -g node /app/data
-COPY package.json main.mjs core.mjs server.mjs store.mjs admin-sessions.mjs ./
+COPY package.json main.mjs ./
+COPY server/ ./server/
 COPY --from=frontend /app/dist/ ./dist/
 
 USER node

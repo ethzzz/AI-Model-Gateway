@@ -1,0 +1,54 @@
+import { APIS, PROVIDERS } from "../core.mjs";
+import { GatewayDatabase } from "../db/index.mjs";
+import { CallRepository } from "./calls.mjs";
+import { ProjectRepository } from "./projects.mjs";
+import { ProviderRepository } from "./providers.mjs";
+import { RouteRepository } from "./routes.mjs";
+
+export class Store {
+  constructor(directory, masterKey, options = {}) {
+    this.database = new GatewayDatabase(directory, masterKey);
+    this.providers = new ProviderRepository(this.database);
+    this.routes = new RouteRepository(this.database, this.providers);
+    this.projects = new ProjectRepository(this.database);
+    this.calls = new CallRepository(this.database, options.calls);
+  }
+
+  get schemaVersion() {
+    return this.database.schemaVersion;
+  }
+
+  close() {
+    this.database.close();
+  }
+
+  state() {
+    return {
+      presets: PROVIDERS,
+      apis: APIS,
+      providers: this.providers.list(),
+      routes: this.routes.list(),
+      projects: this.projects.list(),
+      calls: this.calls.list({ limit: 100 }),
+      summary: this.calls.summary(),
+    };
+  }
+
+  saveProvider(input, id, editing = false) { return this.providers.save(input, id, editing); }
+  deleteProvider(id) { return this.providers.delete(id); }
+  getProvider(id) { return this.providers.get(id); }
+
+  saveRoute(input, alias = null) { return this.routes.save(input, alias); }
+  deleteRoute(alias) { return this.routes.delete(alias); }
+  resolveRoute(alias, project) { return this.routes.resolve(alias, project); }
+
+  saveProject(input, id, editing = false) { return this.projects.save(input, id, editing); }
+  rotateProjectKey(id) { return this.projects.rotateKey(id); }
+  deleteProject(id) { return this.projects.delete(id); }
+  authenticateProject(key) { return this.projects.authenticate(key); }
+  getActiveProject(id) { return this.projects.getActive(id); }
+  projectModels(id) { return this.projects.models(id); }
+
+  recordCall(call) { return this.calls.record(call); }
+  listCalls(query) { return this.calls.list(query); }
+}

@@ -5,8 +5,9 @@ import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createGateway } from "./server.mjs";
-import { Store } from "./store.mjs";
+import { HttpError } from "../server/core.mjs";
+import { createGateway } from "../server/http/server.mjs";
+import { Store } from "../server/store/index.mjs";
 
 async function listen(server) {
   server.listen(0, "127.0.0.1");
@@ -26,7 +27,19 @@ test("projects switch upstreams, preserve stream data, and can revoke credential
   const masterKey = "ab".repeat(32);
   const store = new Store(directory, masterKey);
   const adminToken = "test-only-administrator-secret";
-  const gateway = createGateway({ store, adminToken });
+  const hookEvents = [];
+  const gateway = createGateway({
+    store,
+    adminToken,
+    proxyHooks: [
+      (ctx) => {
+        hookEvents.push({ alias: ctx.alias, api: ctx.api, debug: ctx.debug });
+        if (ctx.input.metadata?.blockByHook) {
+          throw new HttpError(429, "触发测试限流钩子。", "rate_limited");
+        }
+      },
+    ],
+  });
   const seen = [];
   const usage = { total_tokens: 7 };
   const sse = `data: ${JSON.stringify({ choices: [{ delta: { content: "你好" } }] })}\n\ndata: ${JSON.stringify({ choices: [], usage })}\n\ndata: [DONE]\n\n`;
@@ -48,8 +61,11 @@ test("projects switch upstreams, preserve stream data, and can revoke credential
       response.statusCode = 401;
       return response.end(JSON.stringify({ error: { message: "sensitive-upstream-key" } }));
     }
-    const toolCalls = body.tools?.map(({ function: fn }) => ({ id: "lookup-1", type: "function",
-      function: { name: fn.name, arguments: '{"city":"上海"}' } }));
+    const toolCalls = body.tools?.map(({ function: fn }) => ({
+      id: "lookup-1",
+      type: "function",
+      function: { name: fn.name, arguments: '{"city":"上海"}' },
+    }));
     const choices = toolCalls && [{ finish_reason: "tool_calls", message: { tool_calls: toolCalls } }];
     response.end(JSON.stringify({ model: body.model, usage, choices }));
   });
@@ -61,9 +77,9 @@ test("projects switch upstreams, preserve stream data, and can revoke credential
     store.close();
     rmSync(directory, { recursive: true, force: true });
   });
-  const request = (path, { key, method = "GET", data } = {}) => fetch(new URL(path, origin), {
+  const request = (path, { key, method = "GET", data, headers = {} } = {}) => fetch(new URL(path, origin), {
     method,
-    headers: { ...(key && { Authorization: `Bearer ${key}` }), "Content-Type": "application/json" },
+    headers: { ...(key && { Authorization: `Bearer ${key}` }), "Content-Type": "application/json", ...headers },
     body: data === undefined ? undefined : JSON.stringify(data),
   });
   const admin = async (path, method = "GET", data, expected = 200) => {
@@ -75,6 +91,7 @@ test("projects switch upstreams, preserve stream data, and can revoke credential
 
   const home = await request("/");
   assert.equal(home.status, 200);
+  assert.ok(home.headers.get("x-request-id"));
   const html = await home.text();
   assert.match(html, /<div id="root"><\/div>/);
   for (const [pattern, type] of [
@@ -88,8 +105,11 @@ test("projects switch upstreams, preserve stream data, and can revoke credential
     assert.equal(result.status, 200);
     assert.match(result.headers.get("content-type"), type);
   }
-  assert.equal((await request("/healthz")).status, 200);
+  const health = await request("/healthz", { headers: { "X-Request-Id": "req-custom-1" } });
+  assert.equal(health.status, 200);
+  assert.equal(health.headers.get("x-request-id"), "req-custom-1");
   assert.equal((await request("/admin/state")).status, 401);
+
   const first = await admin("/providers", "POST", {
     name: "First", preset: "custom", baseUrl: `${upstreamOrigin}/first/v1/`, apiKey: "sensitive-upstream-key",
   }, 201);
@@ -114,6 +134,12 @@ test("projects switch upstreams, preserve stream data, and can revoke credential
   assert.equal((await chat(adminToken)).status, 401);
   assert.equal((await chat(project.apiKey, { model: "assistant" })).status, 404);
   assert.equal((await chat(project.apiKey, { model: "embed-default" })).status, 400);
+
+  // Proxy hook can short-circuit before hitting upstream.
+  const blocked = await chat(project.apiKey, { metadata: { blockByHook: true } });
+  assert.equal(blocked.status, 429);
+  assert.equal(seen.length, 1);
+
   const initial = await chat(project.apiKey).then((response) => response.json());
   assert.equal(initial.model, "first-model");
   assert.deepEqual(seen.at(-1), {
@@ -147,6 +173,7 @@ test("projects switch upstreams, preserve stream data, and can revoke credential
   assert.doesNotMatch(await rejected.text(), /sensitive-upstream-key/);
   await admin(`/projects/${project.id}`, "PATCH", { name: "Docs", aliases: ["chat-default"], active: false });
   assert.equal((await chat(apiKey)).status, 401);
+
   const status = await admin("/state");
   assert.equal(status.summary.requests, 6);
   assert.equal(status.summary.succeeded, 5);
@@ -155,6 +182,10 @@ test("projects switch upstreams, preserve stream data, and can revoke credential
   assert.equal(status.calls.some((call) => call.provider === "Second" && call.tokens === 7), true);
   assert.doesNotMatch(JSON.stringify(status), /sensitive-upstream-key|keyHash|encryptedKey/);
   assert.equal(JSON.stringify(status).includes(apiKey), false);
+
+  const failedCalls = await admin("/calls?status=error&alias=chat-default");
+  assert.equal(failedCalls.calls.length, 1);
+  assert.equal(failedCalls.calls[0].status, 502);
 
   const reopened = new Store(directory, masterKey);
   try {
@@ -170,8 +201,12 @@ test("projects switch upstreams, preserve stream data, and can revoke credential
   const playground = (data, key = adminToken) => request("/admin/playground", { key, method: "POST", data });
   const chatPreview = {
     model: "chat-default", api: "chat/completions", projectId: project.id,
-    payload: { model: "ignored", messages: [{ role: "user", content: "test" }],
-      tools: [{ type: "function", function: { name: "lookup_city" } }], stream: true },
+    payload: {
+      model: "ignored",
+      messages: [{ role: "user", content: "test" }],
+      tools: [{ type: "function", function: { name: "lookup_city" } }],
+      stream: true,
+    },
   };
   assert.equal((await playground(chatPreview, apiKey)).status, 401);
   assert.equal((await playground(chatPreview)).status, 404);
@@ -203,16 +238,20 @@ test("projects switch upstreams, preserve stream data, and can revoke credential
   const current = await admin("/state");
   assert.ok(current.calls.some((call) => call.project === "Docs · 调试" && call.alias === "chat-default"));
   assert.equal(current.calls.filter((call) => call.project === "Docs").length, 6);
+  assert.ok(hookEvents.length >= 12);
 });
-
-
 
 test("console sessions are isolated to the configured HTTPS origin and expire or revoke", async (context) => {
   const origin = "https://gateway.example.test";
   const token = "test-only-admin-session-secret";
   let time = 1_000_000;
   const stored = { routes: [], projects: [] };
-  const gateway = createGateway({ store: { state: () => stored, authenticateProject: () => null }, adminToken: token, adminSessionOrigin: origin, now: () => time });
+  const gateway = createGateway({
+    store: { state: () => stored, authenticateProject: () => null },
+    adminToken: token,
+    adminSessionOrigin: origin,
+    now: () => time,
+  });
   const local = await listen(gateway);
   context.after(() => close(gateway));
 
