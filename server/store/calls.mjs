@@ -6,21 +6,22 @@ export class CallRepository {
     this.writesSincePrune = 0;
   }
 
-  record({ time, project, alias, provider, api, status, duration, tokens }) {
+  record({ time, project, alias, provider, api, status, duration, tokens, fallback = 0 }) {
+    const fb = fallback ? 1 : 0;
     this.writesSincePrune += 1;
     const shouldPrune = this.writesSincePrune >= this.pruneInterval;
     if (!shouldPrune) {
       this.db.run(
-        "INSERT INTO calls (time, project, alias, provider, api, status, duration, tokens) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        time, project, alias, provider, api, status, duration, tokens,
+        "INSERT INTO calls (time, project, alias, provider, api, status, duration, tokens, fallback) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        time, project, alias, provider, api, status, duration, tokens, fb,
       );
       return;
     }
     this.writesSincePrune = 0;
     this.db.transaction(() => {
       this.db.run(
-        "INSERT INTO calls (time, project, alias, provider, api, status, duration, tokens) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        time, project, alias, provider, api, status, duration, tokens,
+        "INSERT INTO calls (time, project, alias, provider, api, status, duration, tokens, fallback) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        time, project, alias, provider, api, status, duration, tokens, fb,
       );
       this.db.run(
         "DELETE FROM calls WHERE id <= (SELECT id FROM calls ORDER BY id DESC LIMIT 1 OFFSET ?)",

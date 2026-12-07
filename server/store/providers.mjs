@@ -59,7 +59,10 @@ export class ProviderRepository {
   }
 
   delete(id) {
-    if (this.db.get("SELECT 1 FROM routes WHERE providerId = ?", id)) {
+    if (
+      this.db.get("SELECT 1 FROM routes WHERE providerId = ?", id)
+      || this.db.get("SELECT 1 FROM route_fallbacks WHERE providerId = ?", id)
+    ) {
       throw new HttpError(409, "仍有模型别名使用此供应商，请先修改对应路由。");
     }
     if (!this.db.run("DELETE FROM providers WHERE id = ?", id).changes) {

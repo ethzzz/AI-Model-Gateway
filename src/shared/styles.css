@@ -166,6 +166,7 @@ code, .mono { font-family: var(--mono); overflow-wrap: anywhere; }
 .badge.green { background: #e0f5eb; color: #126047; }
 .badge.red { background: #ffebef; color: #9e243a; }
 .badge.violet { background: #eeeafd; color: #462ea4; }
+.badge.amber { background: #fef3c7; color: #92400e; }
 .table-scroll { overflow: auto; border-radius: inherit; }
 table { width: 100%; border-collapse: collapse; text-align: left; font-size: .9rem; }
 th, td { padding: 13px 15px; border-bottom: 1px solid var(--line); vertical-align: middle; }
@@ -265,6 +266,18 @@ dialog::backdrop { background: #1311299c; }
 .quota-fill { height: 100%; border-radius: 999px; background: var(--accent); transition: width .2s ease; }
 .quota-fill.warn { background: #d97706; }
 .quota-fill.danger { background: #dc2626; }
+.fallback-fields { border: 1px solid var(--line); border-radius: 10px; padding: 12px; display: grid; gap: 10px; }
+.fallback-fields legend { padding: 0 6px; font-size: .86rem; font-weight: 600; color: var(--muted); }
+.fallback-list { display: grid; gap: 8px; }
+.fallback-row { display: grid; grid-template-columns: 28px minmax(110px, .9fr) minmax(130px, 1.1fr) auto; gap: 6px; align-items: center; }
+.fallback-order { font: 600 .8rem var(--mono); text-align: center; }
+.fallback-actions { display: flex; gap: 2px; }
+.fallback-actions .button { padding: 6px 8px; min-height: 36px; }
+.fallback-empty { margin: 0; font-size: .86rem; }
+.route-target { display: grid; gap: 3px; }
+.route-fallbacks { display: grid; gap: 5px; }
+.route-fallback-item { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: .86rem; }
+.call-inline { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 
 @media (max-width: 1060px) {
   .sidebar { padding-inline: 12px; }
@@ -286,7 +299,7 @@ dialog::backdrop { background: #1311299c; }
   .page { padding-top: 20px; }
 }
 @media (max-width: 600px) {
-  .endpoint, .overview-grid, .playground-grid, .login, .quota-grid { grid-template-columns: minmax(0, 1fr); }
+  .endpoint, .overview-grid, .playground-grid, .login, .quota-grid, .fallback-row { grid-template-columns: minmax(0, 1fr); }
   .endpoint { padding: 17px; }
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
   .metric { min-height: 91px; }

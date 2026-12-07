@@ -4,6 +4,7 @@ import { createAdminSessions } from "../auth/admin-sessions.mjs";
 import { HttpError } from "../core.mjs";
 import { digest } from "../crypto.mjs";
 import { createLogger } from "../logger.mjs";
+import { createUpstreamHealth } from "../proxy/health.mjs";
 import { createQuotaGuard } from "../proxy/quota.mjs";
 import { handleAdmin, handleAdminSession } from "./admin.mjs";
 import { json, readBearer, securityHeaders } from "./response.mjs";
@@ -18,12 +19,19 @@ export function createGateway({
   now = Date.now,
   logger = createLogger(),
   proxyHooks = [],
+  fallbackCooldownMs = 30_000,
+  fallbackFailureThreshold = 2,
   distDir,
 }) {
   const sessions = createAdminSessions(adminSessionOrigin, now);
   const adminDigest = digest(adminToken);
   const files = loadFrontend(distDir);
   const hooks = [createQuotaGuard({ store, now }), ...proxyHooks];
+  const health = createUpstreamHealth({
+    now,
+    cooldownMs: fallbackCooldownMs,
+    failureThreshold: fallbackFailureThreshold,
+  });
 
   return createServer({ requestTimeout: 30_000 }, async (request, response) => {
     const requestId = typeof request.headers["x-request-id"] === "string" && /^[\w.-]{1,64}$/.test(request.headers["x-request-id"])
@@ -65,6 +73,7 @@ export function createGateway({
           timeout,
           logger,
           hooks,
+          health,
           now,
           requestId,
         });
@@ -75,6 +84,7 @@ export function createGateway({
           timeout,
           logger,
           hooks,
+          health,
           now,
           requestId,
         });

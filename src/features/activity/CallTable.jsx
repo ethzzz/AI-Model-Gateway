@@ -13,8 +13,23 @@ export function CallTable({ calls, apis, compact = false }) {
         <tr key={call.id}>
           {!compact && <td className="muted">{dateTime.format(call.time)}</td>}
           <td>{call.project}</td>
-          <td><code>{call.alias}</code></td>
-          {!compact && <><td>{call.provider}</td><td><Badge>{apis[call.api]}</Badge></td></>}
+          <td>
+            <div className="call-inline">
+              <code>{call.alias}</code>
+              {compact && Boolean(call.fallback) && <Badge tone="amber">备选</Badge>}
+            </div>
+          </td>
+          {!compact && (
+            <>
+              <td>
+                <div className="call-inline">
+                  <span>{call.provider}</span>
+                  {Boolean(call.fallback) && <Badge tone="amber">备选</Badge>}
+                </div>
+              </td>
+              <td><Badge>{apis[call.api]}</Badge></td>
+            </>
+          )}
           <td><Badge tone={call.status < 400 ? "green" : "red"}>{call.status}</Badge></td>
           <td className={compact ? "muted" : undefined}>{numberFormat.format(call.duration)} ms</td>
           {!compact && <td className={call.tokens === null ? "muted" : undefined}>{call.tokens === null ? "—" : numberFormat.format(call.tokens)}</td>}

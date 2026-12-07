@@ -73,6 +73,21 @@ export const MIGRATIONS = [
       CREATE INDEX IF NOT EXISTS idx_project_usage_period ON project_usage(periodType, periodKey);
     `,
   },
+  {
+    version: 4,
+    name: "route_fallbacks",
+    sql: `
+      CREATE TABLE IF NOT EXISTS route_fallbacks (
+        alias TEXT NOT NULL REFERENCES routes(alias) ON DELETE CASCADE,
+        priority INTEGER NOT NULL,
+        providerId TEXT NOT NULL REFERENCES providers(id),
+        upstreamModel TEXT NOT NULL,
+        PRIMARY KEY (alias, priority)
+      );
+      CREATE INDEX IF NOT EXISTS idx_route_fallbacks_provider ON route_fallbacks(providerId);
+      ALTER TABLE calls ADD COLUMN fallback INTEGER NOT NULL DEFAULT 0;
+    `,
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS.at(-1).version;

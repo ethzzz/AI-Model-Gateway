@@ -4,8 +4,15 @@ import { resolveAdapter } from "./adapters/index.mjs";
 import { checkUpstream, readUpstreamJson, upstreamFailure } from "./adapters/openai.mjs";
 import { streamUpstream } from "./sse.mjs";
 
+const NON_RETRYABLE_CODES = new Set(["upstream_invalid_request"]);
+
+function isRetryableFailure(failure, response) {
+  if (response.headersSent) return false;
+  return !NON_RETRYABLE_CODES.has(failure.code);
+}
+
 export async function proxyModel(
-  { store, logger, hooks = [], now = Date.now },
+  { store, logger, hooks = [], health, now = Date.now },
   response,
   input,
   api,
@@ -28,43 +35,87 @@ export async function proxyModel(
     await hook(context);
   }
 
-  const adapter = resolveAdapter(route.provider);
+  const rawTargets = Array.isArray(route.targets) && route.targets.length > 0
+    ? route.targets
+    : [{ provider: route.provider, upstreamModel: route.upstreamModel, isFallback: false }];
+  const targets = health ? health.orderTargets(rawTargets) : rawTargets;
+
   const startTime = now();
+  const deadline = startTime + timeout;
   const call = {
     time: startTime,
     project: debug && project ? `${project.name} · 调试` : project?.name ?? "管理台调试",
     alias,
-    provider: route.provider.name,
+    provider: targets[0].provider.name,
     api,
     status: 200,
     tokens: null,
+    fallback: 0,
   };
 
   const disconnect = new AbortController();
   const onClose = () => disconnect.abort();
   response.once("close", onClose);
-  const signal = AbortSignal.any([disconnect.signal, AbortSignal.timeout(timeout)]);
 
   try {
-    const payload = adapter.buildPayload(input, route.upstreamModel);
-    const upstream = await adapter.fetch(route.provider, api, signal, payload);
-    await checkUpstream(upstream);
-    if (input.stream) {
-      await streamUpstream(upstream, response, signal, call, adapter);
-    } else {
-      const data = await readUpstreamJson(upstream);
-      call.tokens = adapter.extractTokens(data);
-      if (adapter.isResponseFailed(api, data)) call.status = 502;
-      json(response, upstream.status, data);
+    for (let index = 0; index < targets.length; index += 1) {
+      const target = targets[index];
+      const adapter = resolveAdapter(target.provider);
+      const usedFallback = target.isFallback || index > 0;
+      call.provider = target.provider.name;
+      call.fallback = usedFallback ? 1 : 0;
+
+      const remaining = Math.max(1000, Math.min(timeout, deadline - now()));
+      const attemptSignal = AbortSignal.any([disconnect.signal, AbortSignal.timeout(remaining)]);
+
+      try {
+        const payload = adapter.buildPayload(input, target.upstreamModel);
+        const upstream = await adapter.fetch(target.provider, api, attemptSignal, payload);
+        await checkUpstream(upstream);
+
+        if (input.stream) {
+          if (usedFallback) response.setHeader("X-Gateway-Fallback", "1");
+          await streamUpstream(upstream, response, attemptSignal, call, adapter);
+        } else {
+          const data = await readUpstreamJson(upstream);
+          call.tokens = adapter.extractTokens(data);
+          if (adapter.isResponseFailed(api, data)) call.status = 502;
+          if (usedFallback) response.setHeader("X-Gateway-Fallback", "1");
+          json(response, upstream.status, data);
+        }
+        health?.markSuccess(target);
+        return;
+      } catch (error) {
+        if (!response.headersSent) response.removeHeader("X-Gateway-Fallback");
+        if (disconnect.signal.aborted) {
+          call.status = 499;
+          return;
+        }
+        const failure = upstreamFailure(error, attemptSignal);
+        const retryable = isRetryableFailure(failure, response);
+        if (retryable) {
+          health?.markFailure(target);
+        }
+        const hasNext = index + 1 < targets.length;
+        if (retryable && hasNext && now() < deadline) {
+          const next = targets[index + 1];
+          logger?.warn("upstream_fallback", {
+            requestId,
+            alias,
+            api,
+            failedProvider: target.provider.name,
+            failedModel: target.upstreamModel,
+            code: failure.code,
+            status: failure.status,
+            nextProvider: next.provider.name,
+            nextModel: next.upstreamModel,
+          });
+          continue;
+        }
+        call.status = failure.status;
+        throw failure;
+      }
     }
-  } catch (error) {
-    if (disconnect.signal.aborted) {
-      call.status = 499;
-      return;
-    }
-    const failure = upstreamFailure(error, signal);
-    call.status = failure.status;
-    throw failure;
   } finally {
     response.off("close", onClose);
     const finishedAt = now();

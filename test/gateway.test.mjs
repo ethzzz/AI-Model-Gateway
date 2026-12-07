@@ -404,3 +404,124 @@ test("gateway enforces project RPM and daily token quotas over HTTP with standar
   assert.equal((await rpmBlocked.json()).error.code, "project_rpm_limit_exceeded");
   assert.ok(Number(rpmBlocked.headers.get("retry-after")) >= 1);
 });
+
+test("gateway fails over to fallback targets on retryable errors, respects cooldown, and skips failover on 400", async (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "mgw-http-fallback-"));
+  const store = new Store(directory, "77".repeat(32));
+  const adminToken = "test-only-fallback-admin-secret";
+  let currentTime = Date.UTC(2026, 11, 8, 2, 0, 0);
+  const gateway = createGateway({
+    store,
+    adminToken,
+    now: () => currentTime,
+    fallbackCooldownMs: 30_000,
+    fallbackFailureThreshold: 2,
+  });
+
+  let primaryMode = "rate_limit";
+  const hits = [];
+  const sseBody = `data: ${JSON.stringify({ choices: [{ delta: { content: "来自备选" } }] })}\n\ndata: ${JSON.stringify({ choices: [], usage: { total_tokens: 11 } })}\n\ndata: [DONE]\n\n`;
+
+  const upstream = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+    hits.push({ path: request.url, model: body.model, stream: Boolean(body.stream) });
+
+    if (request.url.startsWith("/primary/")) {
+      if (primaryMode === "rate_limit") {
+        response.writeHead(429, { "Content-Type": "application/json" });
+        return response.end(JSON.stringify({ error: { message: "busy" } }));
+      }
+      if (primaryMode === "bad_request") {
+        response.writeHead(400, { "Content-Type": "application/json" });
+        return response.end(JSON.stringify({ error: { message: "bad param" } }));
+      }
+      response.writeHead(200, { "Content-Type": "application/json" });
+      return response.end(JSON.stringify({ model: body.model, source: "primary", usage: { total_tokens: 9 } }));
+    }
+
+    if (body.stream) {
+      response.writeHead(200, { "Content-Type": "text/event-stream" });
+      return response.end(sseBody);
+    }
+    response.writeHead(200, { "Content-Type": "application/json" });
+    return response.end(JSON.stringify({ model: body.model, source: "backup", usage: { total_tokens: 15 } }));
+  });
+
+  const upstreamOrigin = await listen(upstream);
+  const origin = await listen(gateway);
+  context.after(async () => {
+    await close(gateway);
+    await close(upstream);
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  const callAdmin = async (path, method = "GET", data) => {
+    const res = await fetch(new URL(`/admin${path}`, origin), {
+      method,
+      headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+      body: data === undefined ? undefined : JSON.stringify(data),
+    });
+    return res.json();
+  };
+
+  const primary = await callAdmin("/providers", "POST", { name: "Primary", preset: "custom", baseUrl: `${upstreamOrigin}/primary/v1` });
+  const backup = await callAdmin("/providers", "POST", { name: "Backup", preset: "custom", baseUrl: `${upstreamOrigin}/backup/v1` });
+  await callAdmin("/routes", "POST", {
+    alias: "chat-ha",
+    api: "chat/completions",
+    providerId: primary.id,
+    upstreamModel: "primary-model",
+    fallbacks: [{ providerId: backup.id, upstreamModel: "backup-model" }],
+  });
+  const project = await callAdmin("/projects", "POST", { name: "HAApp", aliases: ["chat-ha"] });
+
+  const sendChat = (extra = {}) => fetch(new URL("/v1/chat/completions", origin), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${project.apiKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "chat-ha", messages: [{ role: "user", content: "hi" }], ...extra }),
+  });
+
+  // 1st request: primary returns 429 -> falls back to backup JSON.
+  const first = await sendChat();
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get("x-gateway-fallback"), "1");
+  assert.equal((await first.json()).source, "backup");
+
+  // 2nd request (SSE): primary returns 429 again (hits failureThreshold=2 -> enters cooldown) -> falls back to backup SSE.
+  const second = await sendChat({ stream: true });
+  assert.equal(second.status, 200);
+  assert.equal(second.headers.get("x-gateway-fallback"), "1");
+  assert.equal(await second.text(), sseBody);
+
+  // 3rd request: primary is cooling down, so gateway routes directly to backup without hitting primary!
+  const hitsBefore = hits.length;
+  const third = await sendChat();
+  assert.equal(third.status, 200);
+  assert.equal(third.headers.get("x-gateway-fallback"), "1");
+  assert.equal(hits.length - hitsBefore, 1);
+  assert.equal(hits.at(-1).path, "/backup/v1/chat/completions");
+
+  // Advance time past cooldown and verify primary is restored.
+  currentTime += 31_000;
+  primaryMode = "ok";
+  const recovered = await sendChat();
+  assert.equal(recovered.status, 200);
+  assert.equal(recovered.headers.get("x-gateway-fallback"), null);
+  assert.equal((await recovered.json()).source, "primary");
+
+  // Client 400 error from primary should NOT trigger failover to backup.
+  primaryMode = "bad_request";
+  const hitsBeforeBad = hits.length;
+  const badReq = await sendChat();
+  assert.equal(badReq.status, 400);
+  assert.equal(badReq.headers.get("x-gateway-fallback"), null);
+  assert.equal(hits.length - hitsBeforeBad, 1);
+
+  // Verify call records accurately mark fallback vs primary.
+  const state = await callAdmin("/state");
+  assert.equal(state.calls.filter((c) => c.fallback === 1 && c.provider === "Backup").length, 3);
+  assert.equal(state.calls.filter((c) => c.fallback === 0 && c.provider === "Primary").length, 2);
+});
