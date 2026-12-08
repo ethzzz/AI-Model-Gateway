@@ -289,6 +289,26 @@ dialog::backdrop { background: #1311299c; }
 .filter-checkbox { margin: 0; white-space: nowrap; }
 .pagination { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 12px 15px; border-top: 1px solid var(--line); }
 .pagination-actions { display: flex; gap: 6px; }
+.playground-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.playground-scope { padding: 12px 15px; }
+.playground-scope .field { max-width: 340px; }
+.playground-pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.playground-chat-layout { display: grid; grid-template-columns: minmax(250px, 310px) minmax(0, 1fr); gap: 16px; align-items: start; }
+.chat-thread { display: grid; gap: 12px; padding: 15px; max-height: 520px; overflow: auto; }
+.chat-empty { margin: 24px 0; text-align: center; }
+.chat-bubble { border: 1px solid var(--line); border-radius: 10px; padding: 11px 14px; display: grid; gap: 8px; }
+.chat-bubble.user { background: #f6f4fd; border-color: #dfd9f7; }
+.chat-bubble.assistant { background: #ffffff; }
+.chat-bubble-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: .86rem; }
+.chat-bubble-body { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: .925rem; line-height: 1.65; }
+.chat-bubble-foot { display: flex; justify-content: flex-end; }
+.link-btn { border: 0; background: none; padding: 0; color: var(--violet); font: inherit; font-size: .8rem; cursor: pointer; }
+.link-btn:hover { text-decoration: underline; }
+.chat-composer { border-top: 1px solid var(--line); padding: 13px 15px; display: grid; gap: 10px; }
+.compare-layout { display: grid; gap: 16px; }
+.compare-selectors { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.compare-results { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.compare-pad { margin: 14px 15px; }
 
 @media (max-width: 1060px) {
   .sidebar { padding-inline: 12px; }
@@ -310,7 +330,7 @@ dialog::backdrop { background: #1311299c; }
   .page { padding-top: 20px; }
 }
 @media (max-width: 600px) {
-  .endpoint, .overview-grid, .playground-grid, .login, .quota-grid, .fallback-row, .header-row { grid-template-columns: minmax(0, 1fr); }
+  .endpoint, .overview-grid, .playground-grid, .playground-chat-layout, .compare-selectors, .compare-results, .login, .quota-grid, .fallback-row, .header-row { grid-template-columns: minmax(0, 1fr); }
   .endpoint { padding: 17px; }
   .metrics, .summary.summary-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
   .metric { min-height: 91px; }
