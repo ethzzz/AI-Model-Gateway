@@ -86,6 +86,12 @@ export async function handleAdmin(request, response, url, context) {
   if (method === "GET" && pathname === "/admin/calls") {
     return json(response, 200, store.queryCalls(parseCallsQuery(url.searchParams)));
   }
+  if (method === "GET" && pathname === "/admin/export") {
+    return json(response, 200, store.exportTopology());
+  }
+  if (method === "POST" && pathname === "/admin/import") {
+    return json(response, 200, store.importTopology(await readJson(request, 512 * 1024)));
+  }
   if (method === "POST" && pathname === "/admin/playground") {
     return handlePlayground(await readJson(request, 32 * 1024), response, context);
   }

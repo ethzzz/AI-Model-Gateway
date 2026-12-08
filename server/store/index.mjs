@@ -4,6 +4,7 @@ import { CallRepository } from "./calls.mjs";
 import { ProjectRepository } from "./projects.mjs";
 import { ProviderRepository } from "./providers.mjs";
 import { RouteRepository } from "./routes.mjs";
+import { exportTopology, importTopology } from "./topology.mjs";
 import { UsageRepository } from "./usage.mjs";
 
 export class Store {
@@ -57,4 +58,7 @@ export class Store {
 
   getProjectUsage(projectId, nowMs) { return this.usage.getProjectUsage(projectId, nowMs); }
   recordProjectUsage(projectId, delta, nowMs) { return this.usage.addUsage(projectId, delta, nowMs); }
+
+  exportTopology() { return exportTopology(this); }
+  importTopology(input) { return importTopology(this, input); }
 }

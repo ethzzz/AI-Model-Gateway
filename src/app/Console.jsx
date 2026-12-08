@@ -87,7 +87,7 @@ export function Console({ session, logout, expire }) {
 
   return (
     <ConsoleLayout view={view} onRefresh={refreshView} onLogout={() => logout().catch((error) => notify(error.message, true))} overlay={overlay}>
-      <Page state={state} openDialog={openDialog} request={request} copy={copy} />
+      <Page state={state} openDialog={openDialog} request={request} copy={copy} notify={notify} />
     </ConsoleLayout>
   );
 }

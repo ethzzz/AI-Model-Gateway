@@ -26,11 +26,33 @@ function StartStep({ icon, title, description, view, done }) {
   );
 }
 
-export function OverviewPage({ state, copy }) {
+export function OverviewPage({ state, copy, request, openDialog, notify }) {
   const { providers, routes, projects, summary, calls, apis } = state;
+
+  async function exportConfig() {
+    try {
+      const data = await request("/export");
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `model-gateway-topology-${new Date().toISOString().slice(0, 10)}.json`;
+      link.click();
+      URL.revokeObjectURL(url);
+      notify?.("已导出拓扑配置（不含密钥）");
+    } catch (error) {
+      notify?.(error.message, true);
+    }
+  }
+
   return (
     <>
-      <Heading view="overview" />
+      <Heading view="overview" action={
+        <div className="row-actions">
+          <Button tone="quiet" onClick={() => void exportConfig()}>导出配置</Button>
+          <Button tone="quiet" onClick={() => openDialog({ kind: "import-topology" })}>导入配置</Button>
+        </div>
+      } />
       <section className="endpoint">
         <div className="endpoint-info">
           <span className="endpoint-tag">OpenAI 兼容 API</span>

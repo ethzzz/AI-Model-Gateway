@@ -1,3 +1,4 @@
+import { ImportTopologyDialog } from "../features/overview/ImportTopologyDialog.jsx";
 import { ProjectFormDialog } from "../features/projects/ProjectFormDialog.jsx";
 import { ProjectAccessDialog, RotateKeyDialog } from "../features/projects/ProjectKeyDialogs.jsx";
 import { ProviderFormDialog } from "../features/providers/ProviderFormDialog.jsx";
@@ -40,6 +41,8 @@ export function ConsoleDialogs({ dialog, state, request, refresh, open, close, n
       return <ProjectAccessDialog {...surface} project={dialog.project} apiKey={dialog.apiKey} state={state} copy={copy} />;
     case "rotate":
       return <RotateKeyDialog {...surface} project={dialog.project} request={request} showKey={showKey} />;
+    case "import-topology":
+      return <ImportTopologyDialog {...surface} request={request} refresh={refresh} copy={copy} notify={notify} />;
     case "delete":
       return (
         <FormDialog {...surface} title="确认删除" label="确认删除" tone="destructive" submit={async () => {

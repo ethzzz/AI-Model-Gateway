@@ -687,4 +687,19 @@ test("gateway proxies Anthropic /v1/messages with x-api-key auth, custom headers
   // Project usage reflects both JSON (50) and SSE (40) = 90 tokens.
   const projState = state.projects.find((p) => p.id === project.id);
   assert.equal(projState.usage.dayTokens, 90);
+
+  // Admin export/import roundtrip over HTTP preserves secrets and merges cleanly.
+  const exported = await callAdmin("/export");
+  assert.equal(exported.version, 1);
+  assert.equal(exported.providers.length, 1);
+  assert.equal(exported.routes.length, 1);
+  assert.doesNotMatch(JSON.stringify(exported), /sk-ant-upstream-secret/);
+
+  exported.projects[0].rpmLimit = 25;
+  const imported = await callAdmin("/import", "POST", exported);
+  assert.equal(imported.providers.updated, 1);
+  assert.equal(imported.routes.updated, 1);
+  assert.equal(imported.projects.updated, 1);
+  assert.equal(imported.createdKeys.length, 0);
+  assert.equal(store.getProvider(claude.id).apiKey, "sk-ant-upstream-secret");
 });
