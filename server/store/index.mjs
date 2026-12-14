@@ -1,6 +1,7 @@
-import { APIS, PROVIDERS } from "../core.mjs";
+import { APIS, HttpError, PROVIDERS, ROUTE_STRATEGIES } from "../core.mjs";
 import { GatewayDatabase } from "../db/index.mjs";
 import { CallRepository } from "./calls.mjs";
+import { PlaygroundCaseRepository } from "./playground-cases.mjs";
 import { ProjectRepository } from "./projects.mjs";
 import { ProviderRepository } from "./providers.mjs";
 import { RouteRepository } from "./routes.mjs";
@@ -14,6 +15,7 @@ export class Store {
     this.routes = new RouteRepository(this.database, this.providers);
     this.projects = new ProjectRepository(this.database);
     this.calls = new CallRepository(this.database, options.calls);
+    this.playgroundCases = new PlaygroundCaseRepository(this.database);
     this.usage = new UsageRepository(this.database);
   }
 
@@ -29,6 +31,7 @@ export class Store {
     return {
       presets: PROVIDERS,
       apis: APIS,
+      strategies: ROUTE_STRATEGIES,
       providers: this.providers.list(),
       routes: this.routes.list(),
       projects: this.projects.list(this.usage.listCurrentUsage(nowMs)),
@@ -58,6 +61,10 @@ export class Store {
 
   getProjectUsage(projectId, nowMs) { return this.usage.getProjectUsage(projectId, nowMs); }
   recordProjectUsage(projectId, delta, nowMs) { return this.usage.addUsage(projectId, delta, nowMs); }
+  getProjectUsageHistory(projectId, nowMs) {
+    if (!this.projects.exists(projectId)) throw new HttpError(404, "项目不存在。", "project_not_found");
+    return this.usage.listDailyUsage(projectId, nowMs);
+  }
 
   exportTopology() { return exportTopology(this); }
   importTopology(input) { return importTopology(this, input); }

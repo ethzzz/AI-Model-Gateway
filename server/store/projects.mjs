@@ -114,6 +114,10 @@ export class ProjectRepository {
     `, id);
   }
 
+  exists(id) {
+    return Boolean(this.db.get("SELECT 1 FROM projects WHERE id = ?", id));
+  }
+
   models(id) {
     return this.db.all(`
       SELECT alias AS id, 'model' AS object, createdAt AS created, 'model-gateway' AS owned_by

@@ -1,4 +1,4 @@
-import { numberFormat } from "../../shared/format.js";
+import { formatCost, numberFormat } from "../../shared/format.js";
 import { Badge, Table } from "../../shared/ui/Content.jsx";
 
 const dateTime = new Intl.DateTimeFormat("zh-CN", {
@@ -6,7 +6,9 @@ const dateTime = new Intl.DateTimeFormat("zh-CN", {
 });
 
 export function CallTable({ calls, apis, compact = false }) {
-  const columns = compact ? ["项目", "模型别名", "状态", "耗时"] : ["时间", "项目", "模型别名", "上游目标", "接口", "状态与诊断", "耗时", "Token"];
+  const columns = compact
+    ? ["项目", "模型别名", "状态", "耗时"]
+    : ["时间", "项目", "模型别名", "上游目标", "接口", "状态与诊断", "耗时", "Token", "预估费用"];
   return (
     <Table columns={columns}>
       {calls.map((call) => (
@@ -51,16 +53,23 @@ export function CallTable({ calls, apis, compact = false }) {
             </div>
           </td>
           {!compact && (
-            <td className={call.tokens === null ? "muted" : undefined}>
-              <div className="call-stack">
-                <span>{call.tokens === null ? "—" : numberFormat.format(call.tokens)}</span>
-                {(call.inputTokens !== null && call.inputTokens !== undefined) || (call.outputTokens !== null && call.outputTokens !== undefined) ? (
-                  <small className="muted">
-                    入 {call.inputTokens ?? "—"} / 出 {call.outputTokens ?? "—"}
-                  </small>
-                ) : null}
-              </div>
-            </td>
+            <>
+              <td className={call.tokens === null ? "muted" : undefined}>
+                <div className="call-stack">
+                  <span>{call.tokens === null ? "—" : numberFormat.format(call.tokens)}</span>
+                  {(call.inputTokens !== null && call.inputTokens !== undefined) || (call.outputTokens !== null && call.outputTokens !== undefined) ? (
+                    <small className="muted">
+                      入 {call.inputTokens ?? "—"} / 出 {call.outputTokens ?? "—"}
+                    </small>
+                  ) : null}
+                </div>
+              </td>
+              <td className={call.cost === null || call.cost === undefined ? "muted" : "mono"}>
+                {call.cost === 0
+                  ? <Badge tone="green">免费</Badge>
+                  : formatCost(call.cost)}
+              </td>
+            </>
           )}
         </tr>
       ))}

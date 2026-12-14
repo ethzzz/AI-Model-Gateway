@@ -108,7 +108,80 @@ export const MIGRATIONS = [
       ALTER TABLE providers ADD COLUMN customHeaders TEXT;
     `,
   },
+  {
+    version: 7,
+    name: "playground_comparison_cases",
+    sql: `
+      CREATE TABLE IF NOT EXISTS playground_cases (
+        id TEXT PRIMARY KEY,
+        projectId TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        sides TEXT NOT NULL,
+        createdAt INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_playground_cases_project ON playground_cases(projectId, createdAt DESC);
+      CREATE TABLE IF NOT EXISTS playground_case_runs (
+        id TEXT PRIMARY KEY,
+        caseId TEXT NOT NULL REFERENCES playground_cases(id) ON DELETE CASCADE,
+        results TEXT NOT NULL,
+        createdAt INTEGER NOT NULL,
+        verdict TEXT CHECK (verdict IN ('passed', 'failed')),
+        baseline INTEGER NOT NULL DEFAULT 0 CHECK (baseline IN (0, 1))
+      );
+      CREATE INDEX IF NOT EXISTS idx_playground_runs_case ON playground_case_runs(caseId, createdAt DESC);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_playground_runs_baseline ON playground_case_runs(caseId) WHERE baseline = 1;
+    `,
+  },
+  {
+    version: 8,
+    name: "playground_batch_history",
+    sql: `
+      CREATE TABLE IF NOT EXISTS playground_batch_items (
+        batchId TEXT NOT NULL,
+        projectId TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        caseId TEXT NOT NULL REFERENCES playground_cases(id) ON DELETE CASCADE,
+        createdAt INTEGER NOT NULL,
+        baselineId TEXT REFERENCES playground_case_runs(id),
+        runId TEXT UNIQUE REFERENCES playground_case_runs(id),
+        status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','done','error','stopped')),
+        error TEXT,
+        PRIMARY KEY (batchId, caseId)
+      );
+      CREATE INDEX IF NOT EXISTS idx_batch_history ON playground_batch_items(projectId, createdAt DESC, batchId);
+    `,
+  },
+  {
+    version: 9,
+    name: "playground_case_rules",
+    sql: `
+      CREATE TABLE IF NOT EXISTS playground_case_rules (
+        caseId TEXT NOT NULL REFERENCES playground_cases(id) ON DELETE CASCADE,
+        batchId TEXT NOT NULL DEFAULT '',
+        rules TEXT NOT NULL,
+        PRIMARY KEY (caseId, batchId)
+      );
+    `,
+  },
+  {
+    version: 10,
+    name: "pool_strategy_and_cost_accounting",
+    run(db) {
+      addColumnIfMissing(db, "routes", "strategy", "TEXT NOT NULL DEFAULT 'priority'");
+      addColumnIfMissing(db, "routes", "inputPrice", "REAL");
+      addColumnIfMissing(db, "routes", "outputPrice", "REAL");
+      addColumnIfMissing(db, "route_fallbacks", "inputPrice", "REAL");
+      addColumnIfMissing(db, "route_fallbacks", "outputPrice", "REAL");
+      addColumnIfMissing(db, "calls", "cost", "REAL");
+      addColumnIfMissing(db, "project_usage", "cost", "REAL NOT NULL DEFAULT 0");
+    },
+  },
 ];
+
+function addColumnIfMissing(db, table, column, definition) {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (columns.some((col) => col.name === column)) return;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS.at(-1).version;
 
@@ -121,7 +194,11 @@ export function runMigrations(db) {
     if (migration.version <= current) continue;
     db.exec("BEGIN IMMEDIATE");
     try {
-      db.exec(migration.sql);
+      if (typeof migration.run === "function") {
+        migration.run(db);
+      } else {
+        db.exec(migration.sql);
+      }
       db.exec(`PRAGMA user_version = ${migration.version}`);
       db.exec("COMMIT");
     } catch (error) {

@@ -1,4 +1,14 @@
 data/
 .env*
+!.env.example
+runtime.env
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.token
+*.key
+*.pem
+*.log
+backups/
 node_modules/
 dist/

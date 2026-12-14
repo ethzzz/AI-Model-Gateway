@@ -27,11 +27,13 @@ export function createGateway({
   const adminDigest = digest(adminToken);
   const files = loadFrontend(distDir);
   const hooks = [createQuotaGuard({ store, now }), ...proxyHooks];
-  const health = createUpstreamHealth({
+  const createHealth = () => createUpstreamHealth({
     now,
     cooldownMs: fallbackCooldownMs,
     failureThreshold: fallbackFailureThreshold,
   });
+  const health = createHealth();
+  const debugHealth = createHealth();
 
   return createServer({ requestTimeout: 30_000 }, async (request, response) => {
     const requestId = typeof request.headers["x-request-id"] === "string" && /^[\w.-]{1,64}$/.test(request.headers["x-request-id"])
@@ -74,6 +76,7 @@ export function createGateway({
           logger,
           hooks,
           health,
+          debugHealth,
           now,
           requestId,
         });

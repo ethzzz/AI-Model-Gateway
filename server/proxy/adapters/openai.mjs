@@ -19,21 +19,83 @@ export function totalTokens(data) {
   return extractUsage(data).total;
 }
 
+const MAX_ERROR_BODY_BYTES = 2048;
+
+async function readErrorBody(upstream) {
+  if (!upstream.body) return "";
+  const reader = upstream.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (total < MAX_ERROR_BODY_BYTES) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const slice = value.byteLength + total > MAX_ERROR_BODY_BYTES
+        ? value.subarray(0, MAX_ERROR_BODY_BYTES - total)
+        : value;
+      chunks.push(slice);
+      total += slice.byteLength;
+    }
+  } catch {
+    return "";
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  return Buffer.concat(chunks).toString("utf8").trim();
+}
+
+export function summarizeUpstreamError(raw) {
+  if (!raw) return "";
+  let code = "";
+  let message = "";
+  try {
+    const parsed = JSON.parse(raw);
+    const err = parsed?.error && typeof parsed.error === "object" ? parsed.error : parsed;
+    if (err && typeof err === "object") {
+      if (err.code !== undefined && err.code !== null && String(err.code).trim()) {
+        code = String(err.code).trim();
+      } else if (typeof err.type === "string" && err.type.trim()) {
+        code = err.type.trim();
+      }
+      if (typeof err.message === "string" && err.message.trim()) {
+        message = err.message.trim();
+      } else if (typeof parsed?.message === "string" && parsed.message.trim()) {
+        message = parsed.message.trim();
+      }
+    }
+  } catch {
+    if (!raw.startsWith("<")) message = raw;
+  }
+  const combined = code && message ? `${code}: ${message}` : (message || code);
+  const cleaned = combined.replace(/\s+/g, " ").trim();
+  if (!cleaned) return "";
+  return cleaned.length > 180 ? `${cleaned.slice(0, 177)}...` : cleaned;
+}
+
+function withDetail(base, detail) {
+  if (!detail) return base;
+  return `${base.replace(/。$/, "")}（${detail}）。`;
+}
+
 export async function checkUpstream(upstream) {
   if (upstream.ok) return;
-  await upstream.body?.cancel();
   const status = upstream.status;
   if (status === 401 || status === 403) {
+    // 鉴权失败不回显上游响应体：部分上游会在 401 报错里原样回显 API Key
+    await upstream.body?.cancel();
     throw new HttpError(502, "上游鉴权失败或无权访问该模型。请检查供应商 API Key 和模型权限。", "upstream_auth_failed");
   }
+  const detail = summarizeUpstreamError(await readErrorBody(upstream));
   if (status === 404) {
-    throw new HttpError(502, "上游接口或模型不存在。请检查 Base URL、接口类型和真实模型 ID。", "upstream_not_found");
+    throw new HttpError(502, withDetail("上游接口或模型不存在。请检查 Base URL、接口类型和真实模型 ID。", detail), "upstream_not_found");
   }
-  if (status === 429) throw new HttpError(429, "上游限流或额度不足。", "upstream_rate_limit");
+  if (status === 429) {
+    throw new HttpError(429, withDetail("上游限流或额度不足。", detail), "upstream_rate_limit");
+  }
   if ([400, 413, 422].includes(status)) {
-    throw new HttpError(status, "上游拒绝了请求。请检查参数和目标模型的能力。", "upstream_invalid_request");
+    throw new HttpError(status, withDetail("上游拒绝了请求。请检查参数和目标模型的能力。", detail), "upstream_invalid_request");
   }
-  throw new HttpError(502, `上游请求失败（HTTP ${status}）。`, "upstream_error");
+  throw new HttpError(502, withDetail(`上游请求失败（HTTP ${status}）。`, detail), "upstream_error");
 }
 
 export async function readUpstreamJson(upstream) {

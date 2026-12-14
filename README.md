@@ -7,7 +7,6 @@
 启动支持 Linux 容器的 Docker Desktop 或 Docker Engine，然后在项目目录运行。镜像构建阶段会编译 React 管理台。
 
 ```powershell
-cd .
 docker compose up -d --build --wait
 docker compose exec -T model-gateway cat /app/data/admin.token
 ```
@@ -32,12 +31,13 @@ docker exec model-gateway cat /app/data/admin.token
 
 ### 经反向代理挂载子路径
 
-代理应将不带尾斜杠的入口重定向到带尾斜杠的路径，再剥掉前缀转发给网关。管理台资源、管理接口和项目 API 都通过该路径访问。生产项目 API 地址为 `https://api.example.com/ai-gateway/v1`。代理应保留 Bearer 鉴权，并关闭响应缓冲以透传 SSE。
-
+示例项目 API 地址为 `https://api.example.com/ai-gateway/v1`。将 [项目 API 代理片段](ops/nginx-api.example.conf) 放入对应的 HTTPS 站点，替换示例域名。代理会剥掉路径前缀、保留 Bearer 鉴权并关闭响应缓冲以透传 SSE。
 
 ### 独立域名的管理台会话
 
-设置 `GATEWAY_ADMIN_SESSION_ORIGIN=https://admin.example.com` 可为独立的 HTTPS 管理域名启用登录会话。域名应专供管理台使用。反向代理要保留该域名的 Host 并向网关转发 Cookie。主站入口 [Model Gateway 管理台](https://api.example.com/ai-gateway/) 跳转到独立域名，项目 API 仍通过主站路径代理。构建时用 `VITE_GATEWAY_PROJECT_API_URL=https://api.example.com/ai-gateway/v1` 保持管理台示例使用项目 API 地址。
+管理台需要独立的 HTTPS 域名。可参考 [HTTP 跳转模板](ops/nginx-admin-http.example.conf) 和 [HTTPS 代理模板](ops/nginx-admin-https.example.conf)，将 `admin.example.com` 和证书路径换成实际配置。设置 `GATEWAY_ADMIN_SESSION_ORIGIN=https://admin.example.com` 启用登录会话。代理需要保留管理域名的 Host 并转发 Cookie。构建时通过 `VITE_GATEWAY_PROJECT_API_URL=https://api.example.com/ai-gateway/v1` 设置管理台展示的项目 API 地址。
+
+使用 Docker Compose 时，可复制 [.env.example](.env.example) 为 `.env` 后按需修改。直接运行 Node.js 时，请在启动前设置相应的环境变量。
 
 管理员令牌用于首次登录。会话有效期为 8 小时，刷新会恢复会话。退出登录、到期或网关进程重启会清除会话。Cookie 仅在配置的独立域名有效。项目 API 继续使用项目密钥。
 
@@ -46,7 +46,6 @@ docker exec model-gateway cat /app/data/admin.token
 需要 Node.js 24 或更新版本。Vite 构建 React 管理台，Node.js 同时提供管理台和网关 API。
 
 ```powershell
-cd .
 npm ci
 npm run build
 npm start
@@ -64,7 +63,9 @@ Get-Content -LiteralPath .\data\admin.token
 
 Vite 默认将 `/admin/`、`/v1/` 和 `/healthz` 转发给 `http://127.0.0.1:4178`。网关使用其他端口时，在运行 `npm run dev` 前设置 `GATEWAY_DEV_TARGET` 指向网关地址。使用所连接网关的管理员令牌登录开发页面。
 
-后端采用零外部依赖的模块化结构，React 管理台与测试目录如下：
+项目支持 JavaScript 与 TypeScript 混合开发。运行 `npm run typecheck` 单独检查类型，`npm run build` 与 `npm test` 均包含此步骤。已迁移的 TS 和 TSX 模块启用严格检查。Node.js 24 直接运行后端 TS，使用显式文件扩展名、`import type` 和可擦除类型语法。前端 TSX 由 Vite 构建。
+
+后端采用零外部运行时依赖的模块化结构，React 管理台与测试目录如下：
 
 ```text
 server/
@@ -121,6 +122,22 @@ print(response.choices[0].message.content)
 
 「项目密钥」提供每个已授权别名的接入示例，并支持配置每分钟请求数（RPM）及每日/每月 Token 预算。「调试台」支持多轮对话、双模型并行 A/B 对比以及高级 JSON 调试；调试记录带有「调试」标记，不计入项目生产配额限制。
 
+调试台在当前管理台页面内按项目保留多轮对话和各模型的 JSON 草稿，切换项目会取消上一项目进行中的请求。失败或停止的轮次可以用原模型、参数和上下文重试，原地更新该条回复。调试请求使用独立的上游冷却状态。调试台显示 HTTP 状态、请求 ID、上游供应商与模型、备选切换和完成状态；流式首字延迟从发送请求计到首段可见文本，非流式显示总耗时。
+
+双模型对比可用当时的请求重试失败的一侧，同时保留另一侧结果。每侧的「复现请求」提供 Bash cURL 命令，调用项目 API。将 `<PROJECT_API_KEY>` 替换为获准使用对应模型别名的项目密钥。
+
+多轮对话和双模型对比可填写 Temperature、Top P 和最大输出 Token，并预览发送到管理接口的 JSON。高级 JSON 提供三个对话协议的流式工具调用示例。函数调用的名称、参数和相关 SSE 事件单独显示，便于检查完整参数和流式片段。调试台展示模型返回的调用信息，工具执行由客户端处理。
+
+在双模型对比中选择项目，即可将当前请求保存为 A/B 回归用例。重跑使用保存时的提示词、模型别名和参数，并按当前路由实际发起调用。用例视图可并排查看最近运行与基线，比较回答、首字延迟、Token、实际承接模型和备选切换；还可手动标记通过或失败，将最近运行设为基线。明确保存的用例和运行回答会存入 SQLite，长回答保留前 16,000 个字符。
+
+展开「批量回归」可多选当前项目的用例并一键运行。用例按顺序运行，每个用例的 A/B 两侧并行；结果按侧展示调用状态变化，以及总耗时、首字延迟和 Token 相对各自基线的差值。缺少可比数据时显示「—」。中途停止会取消当前用例尚未结束的调用和后续用例，已完成的结果会保存到原用例。
+
+批次历史按项目保存。点击「复查」可查看批次启动时的基线和该次回答。任一侧从基线成功变为未成功时，该用例计入新增失败。「重跑新增失败」按当前基线创建新批次。已停止或尚无结果的用例不计入新增失败。
+
+在项目用例的「断言与性能阈值」中保存规则，单次和批量运行都会逐侧检查完整回答。支持区分大小写的关键词、JSON 字段路径（如 `items.0.name`）及可选的 JSON 标量期望值、工具函数名精确匹配。总耗时、首字延迟和 Token 的增幅超过设定百分比时标红。调用未成功时跳过检查，缺少成功基线、指标缺失或基线为零时跳过对应的增幅检查。批次启动时固定规则，复查时展示当次判定。
+
+回归质量看板显示所选批次的模型成功率、断言通过率、性能退化率和耗时、首字延迟、Token 均值。选择指标可查看本项目最近 10 批的趋势，点击批次可复查结果。「重跑规则未通过」仅对存在失败检查的用例新建批次，按当前规则与基线运行。
+
 ## 接口和兼容性
 
 | 网关接口 | 用途 |
@@ -139,13 +156,15 @@ print(response.choices[0].message.content)
 ## 限流、预算与可观测性
 
 - **项目配额**：可按项目配置 RPM（60 秒滑动窗口）和 UTC 日/月 Token 预算。超限时返回 `429` 及 `Retry-After`、`X-RateLimit-*`、`X-Quota-*` 标准响应头；项目累计用量独立持久化在 `project_usage` 表中，不受调用日志条数截断影响。
+- **项目用量趋势**：「项目密钥」页可查看每个项目近 30 个 UTC 自然日的请求数和 Token 用量（`GET /admin/projects/{id}/usage`），统计包含当天，数据来自持久化项目用量。
 - **调用诊断**：记录每次调用的实际承接模型、输入/输出 Token 拆分、流式首字延迟（TTFT）、Fallback 标记与不含上游敏感凭据的错误码/摘要；管理台支持按项目、别名、状态码与备选切换筛选和服务端分页（`GET /admin/calls`）。
-- **拓扑备份**：概览页支持一键导出/导入不包含明文密钥的 JSON 拓扑配置（`GET /admin/export`、`POST /admin/import`），便于环境迁移与版本管理。
+- **上游状态**：「模型路由」页每 5 秒读取主备上游的可重试失败次数和冷却截止时间（`GET /admin/route-health`）。状态来自当前网关进程的转发记录。配置了备用链时，冷却中的上游排在未冷却的上游之后。
+- **拓扑备份**：概览页支持导出和导入 JSON 拓扑配置（`GET /admin/export`、`POST /admin/import`）。新版导出文件（`version: 2`）省略供应商密钥、项目密钥和自定义请求头。重新导入时，网关按 ID 保留已有项目密钥，并为上游来源相同的供应商保留已有 API Key 和自定义请求头。迁移到新环境后，请补填所需的供应商凭据和请求头。网关仍支持导入版本 1 的文件，请妥善保管其中可能包含凭据的自定义请求头。
 
 ## 凭据与运行配置
 
 - 供应商 API Key 使用 AES-256-GCM 加密后保存在 SQLite 中。项目密钥仅保存哈希，创建或轮换时会显示一次完整密钥。项目停用、删除或轮换后，旧密钥无法发起新请求。
-- 调用记录最多保留 2,000 条已转发请求的元数据，支持在管理台按条件筛选与分页查看。数据库仅存元数据与安全错误摘要，不保存对话正文和上游密钥。
+- 调用记录最多保留 2,000 条已转发请求的元数据与安全错误摘要，支持在管理台按条件筛选与分页查看。保存后的 A/B 回归用例及运行结果单独存储。
 - 默认仅向宿主机本地开放。跨服务器访问时，应通过 HTTPS 反向代理访问，并在代理上按需限制管理台和 `/admin/` 的访问。使用流式接口时，关闭代理对 SSE 的响应缓冲。
 
 | 环境变量 | 默认值或用途 |

@@ -69,3 +69,38 @@ test("migrations reject databases from a newer schema version", (context) => {
   db.exec(`PRAGMA user_version = ${LATEST_SCHEMA_VERSION + 1}`);
   assert.throws(() => runMigrations(db), /高于当前程序支持的版本/);
 });
+
+test("reapplying the additive v7 migration after service rollback preserves saved runs", (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "mgw-mig-v7-"));
+  const dbPath = join(dir, "gateway.sqlite");
+  const masterKey = "bc".repeat(32);
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(dir, masterKey);
+  let projectId;
+  let caseId;
+  try {
+    const provider = store.saveProvider({ name: "Mock", preset: "custom", baseUrl: "http://127.0.0.1:9090/v1" });
+    store.saveRoute({ alias: "alpha", api: "chat/completions", providerId: provider.id, upstreamModel: "mock" });
+    projectId = store.saveProject({ name: "Project", aliases: ["alpha"] }).id;
+    const side = { model: "alpha", api: "chat/completions", payload: { messages: [] } };
+    caseId = store.playgroundCases.create(projectId, { name: "Rollback case", sides: { a: side, b: side } }, 100).id;
+    const result = { text: "preserved", meta: { outcome: "success" } };
+    store.playgroundCases.recordRun(projectId, caseId, "a".repeat(32), { a: result, b: result }, 200);
+    store.playgroundCases.reviewRun(projectId, caseId, "a".repeat(32), { baseline: true, verdict: "passed" });
+  } finally {
+    store.close();
+  }
+  const downgraded = new DatabaseSync(dbPath);
+  downgraded.exec("PRAGMA user_version = 6");
+  downgraded.close();
+
+  const migrated = new Store(dir, masterKey);
+  try {
+    assert.equal(migrated.schemaVersion, LATEST_SCHEMA_VERSION);
+    const detail = migrated.playgroundCases.detail(projectId, caseId);
+    assert.equal(detail.baseline.verdict, "passed");
+    assert.equal(detail.latest.results.a.text, "preserved");
+  } finally {
+    migrated.close();
+  }
+});

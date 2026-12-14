@@ -19,6 +19,7 @@ export class CallRepository {
     tokens = null,
     inputTokens = null,
     outputTokens = null,
+    cost = null,
     fallback = 0,
     errorCode = null,
     errorMessage = null,
@@ -27,12 +28,12 @@ export class CallRepository {
     const insertSql = `
       INSERT INTO calls (
         time, project, alias, provider, upstreamModel, api, status, duration, ttft,
-        tokens, inputTokens, outputTokens, fallback, errorCode, errorMessage
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        tokens, inputTokens, outputTokens, cost, fallback, errorCode, errorMessage
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
     const params = [
       time, project, alias, provider, upstreamModel, api, status, duration, ttft,
-      tokens, inputTokens, outputTokens, fb, errorCode, errorMessage,
+      tokens, inputTokens, outputTokens, cost, fb, errorCode, errorMessage,
     ];
 
     this.writesSincePrune += 1;
@@ -59,7 +60,10 @@ export class CallRepository {
         CAST(round(avg(duration)) AS INTEGER) AS avgDuration,
         sum(tokens) AS tokens,
         sum(inputTokens) AS inputTokens,
-        sum(outputTokens) AS outputTokens
+        sum(outputTokens) AS outputTokens,
+        COALESCE(sum(cost), 0) AS cost,
+        count(CASE WHEN cost IS NOT NULL THEN 1 END) AS pricedCalls,
+        count(CASE WHEN cost = 0 THEN 1 END) AS freeCalls
       FROM calls
       WHERE time >= ?
     `, sinceMs);

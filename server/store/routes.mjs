@@ -1,6 +1,14 @@
-import { APIS, HttpError, requiredText } from "../core.mjs";
+import { APIS, HttpError, optionalNonNegativeNumber, ROUTE_STRATEGIES, requiredText } from "../core.mjs";
 
 const MAX_FALLBACKS = 5;
+
+function parseStrategy(raw) {
+  if (raw === undefined || raw === null || raw === "") return "priority";
+  if (typeof raw !== "string" || !Object.hasOwn(ROUTE_STRATEGIES, raw)) {
+    throw new HttpError(400, "不支持的路由调度策略。");
+  }
+  return raw;
+}
 
 function parseFallbacks(rawFallbacks, primaryKey) {
   if (rawFallbacks === undefined || rawFallbacks === null) return [];
@@ -17,12 +25,14 @@ function parseFallbacks(rawFallbacks, primaryKey) {
     }
     const providerId = requiredText(item.providerId, `备用上游 #${index + 1} 供应商`, 80);
     const upstreamModel = requiredText(item.upstreamModel, `备用上游 #${index + 1} 模型 ID`, 200);
+    const inputPrice = optionalNonNegativeNumber(item.inputPrice, `备用上游 #${index + 1} 输入单价`);
+    const outputPrice = optionalNonNegativeNumber(item.outputPrice, `备用上游 #${index + 1} 输出单价`);
     const key = `${providerId}::${upstreamModel}`;
     if (seen.has(key)) {
       throw new HttpError(400, "主上游与备用上游不能重复配置相同的供应商和模型 ID。");
     }
     seen.add(key);
-    return { priority: index + 1, providerId, upstreamModel };
+    return { priority: index + 1, providerId, upstreamModel, inputPrice, outputPrice };
   });
 }
 
@@ -35,21 +45,24 @@ export class RouteRepository {
   list() {
     const routes = this.db.all("SELECT * FROM routes ORDER BY alias");
     const fallbackRows = this.db.all(`
-      SELECT alias, providerId, upstreamModel
+      SELECT alias, providerId, upstreamModel, inputPrice, outputPrice
       FROM route_fallbacks
       ORDER BY alias, priority ASC
     `);
     const fallbackMap = new Map();
-    for (const { alias, providerId, upstreamModel } of fallbackRows) {
+    for (const { alias, providerId, upstreamModel, inputPrice, outputPrice } of fallbackRows) {
       let list = fallbackMap.get(alias);
       if (!list) {
         list = [];
         fallbackMap.set(alias, list);
       }
-      list.push({ providerId, upstreamModel });
+      list.push({ providerId, upstreamModel, inputPrice: inputPrice ?? null, outputPrice: outputPrice ?? null });
     }
     return routes.map((route) => ({
       ...route,
+      strategy: route.strategy || "priority",
+      inputPrice: route.inputPrice ?? null,
+      outputPrice: route.outputPrice ?? null,
       fallbacks: fallbackMap.get(route.alias) ?? [],
     }));
   }
@@ -57,6 +70,9 @@ export class RouteRepository {
   save(input, alias = null) {
     const model = requiredText(input.upstreamModel, "上游模型 ID", 200);
     const providerId = requiredText(input.providerId, "供应商", 80);
+    const strategy = parseStrategy(input.strategy);
+    const inputPrice = optionalNonNegativeNumber(input.inputPrice, "主上游输入单价");
+    const outputPrice = optionalNonNegativeNumber(input.outputPrice, "主上游输出单价");
     const fallbacks = parseFallbacks(input.fallbacks, `${providerId}::${model}`);
     this.db.transaction(() => {
       if (!this.db.get("SELECT 1 FROM providers WHERE id = ?", providerId)) {
@@ -69,8 +85,8 @@ export class RouteRepository {
       }
       if (alias !== null) {
         const result = this.db.run(
-          "UPDATE routes SET providerId = ?, upstreamModel = ? WHERE alias = ?",
-          providerId, model, alias,
+          "UPDATE routes SET providerId = ?, upstreamModel = ?, strategy = ?, inputPrice = ?, outputPrice = ? WHERE alias = ?",
+          providerId, model, strategy, inputPrice, outputPrice, alias,
         );
         if (!result.changes) throw new HttpError(404, "模型别名不存在。");
         this.db.run("DELETE FROM route_fallbacks WHERE alias = ?", alias);
@@ -86,14 +102,14 @@ export class RouteRepository {
           throw new HttpError(409, "此模型别名已存在。");
         }
         this.db.run(
-          "INSERT INTO routes VALUES (?, ?, ?, ?, ?)",
-          alias, input.api, Math.floor(Date.now() / 1000), providerId, model,
+          "INSERT INTO routes (alias, api, createdAt, providerId, upstreamModel, strategy, inputPrice, outputPrice) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          alias, input.api, Math.floor(Date.now() / 1000), providerId, model, strategy, inputPrice, outputPrice,
         );
       }
       for (const fallback of fallbacks) {
         this.db.run(
-          "INSERT INTO route_fallbacks (alias, priority, providerId, upstreamModel) VALUES (?, ?, ?, ?)",
-          alias, fallback.priority, fallback.providerId, fallback.upstreamModel,
+          "INSERT INTO route_fallbacks (alias, priority, providerId, upstreamModel, inputPrice, outputPrice) VALUES (?, ?, ?, ?, ?, ?)",
+          alias, fallback.priority, fallback.providerId, fallback.upstreamModel, fallback.inputPrice, fallback.outputPrice,
         );
       }
     });
@@ -126,18 +142,33 @@ export class RouteRepository {
 
     const primaryProvider = loadProvider(route.providerId);
     const fallbackRows = this.db.all(
-      "SELECT providerId, upstreamModel FROM route_fallbacks WHERE alias = ? ORDER BY priority ASC",
+      "SELECT providerId, upstreamModel, inputPrice, outputPrice FROM route_fallbacks WHERE alias = ? ORDER BY priority ASC",
       alias,
     );
     const targets = [
-      { provider: primaryProvider, upstreamModel: route.upstreamModel, isFallback: false },
+      {
+        provider: primaryProvider,
+        upstreamModel: route.upstreamModel,
+        isFallback: false,
+        inputPrice: route.inputPrice ?? null,
+        outputPrice: route.outputPrice ?? null,
+      },
       ...fallbackRows.map((row) => ({
         provider: loadProvider(row.providerId),
         upstreamModel: row.upstreamModel,
         isFallback: true,
+        inputPrice: row.inputPrice ?? null,
+        outputPrice: row.outputPrice ?? null,
       })),
     ];
 
-    return { ...route, provider: primaryProvider, targets };
+    return {
+      ...route,
+      strategy: route.strategy || "priority",
+      inputPrice: route.inputPrice ?? null,
+      outputPrice: route.outputPrice ?? null,
+      provider: primaryProvider,
+      targets,
+    };
   }
 }

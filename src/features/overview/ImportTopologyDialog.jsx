@@ -75,7 +75,7 @@ export function ImportTopologyDialog({ request, refresh, copy, notify, ...surfac
         </div>
       ) : (
         <form className="dialog-form" onSubmit={onSubmit}>
-          <p className="muted">导入会按 ID / 别名安全合并供应商、路由（含备用链）和项目配额，已有供应商密钥和项目密钥会被保留。</p>
+          <p className="muted">导入会按 ID 和别名合并供应商、模型路由和项目配置。新版导出文件省略密钥和自定义请求头，迁移后请在「供应商」补填所需配置。</p>
           <Field id="topology-file" label="选择导出的 JSON 文件">
             <input id="topology-file" type="file" accept="application/json,.json" onChange={loadFile} disabled={pending} />
           </Field>

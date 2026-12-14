@@ -1,6 +1,7 @@
 import { APIS, HttpError, requiredText } from "../core.mjs";
 import { resolveAdapter } from "../proxy/adapters/index.mjs";
 import { proxyModel } from "../proxy/pipeline.mjs";
+import { handlePlaygroundCases, PLAYGROUND_CASE_PATH } from "./playground-cases.mjs";
 import { json, readJson } from "./response.mjs";
 
 function handlePlayground(input, response, context) {
@@ -22,11 +23,11 @@ function handlePlayground(input, response, context) {
     if (!project) throw new HttpError(404, "项目不存在或已停用。", "project_not_found");
   }
   return proxyModel(
-    context,
+    { ...context, health: context.debugHealth },
     response,
     { ...payload, model: input.model },
     api,
-    { project, timeout: context.timeout, debug: true, requestId: context.requestId },
+    { project, timeout: context.timeout, debug: true, requestId: context.requestId, expectedTargets: input.expectedTargets },
   );
 }
 
@@ -86,6 +87,18 @@ export async function handleAdmin(request, response, url, context) {
   if (method === "GET" && pathname === "/admin/calls") {
     return json(response, 200, store.queryCalls(parseCallsQuery(url.searchParams)));
   }
+  if (method === "GET" && pathname === "/admin/route-health") {
+    const checkedAt = context.now();
+    const routes = store.routes.list().map((route) => ({
+      alias: route.alias,
+      targets: [route, ...route.fallbacks].map(({ providerId, upstreamModel }) => ({
+        providerId,
+        upstreamModel,
+        ...context.health.getStatus({ provider: { id: providerId }, upstreamModel }, checkedAt),
+      })),
+    }));
+    return json(response, 200, { checkedAt, routes });
+  }
   if (method === "GET" && pathname === "/admin/export") {
     return json(response, 200, store.exportTopology());
   }
@@ -96,7 +109,10 @@ export async function handleAdmin(request, response, url, context) {
     return handlePlayground(await readJson(request, 32 * 1024), response, context);
   }
 
-  const match = /^\/admin\/(providers|routes|projects)(?:\/([\w.-]+))?(?:\/(models|rotate))?$/.exec(pathname);
+  const caseMatch = PLAYGROUND_CASE_PATH.exec(pathname);
+  if (caseMatch) return handlePlaygroundCases(request, response, caseMatch, context);
+
+  const match = /^\/admin\/(providers|routes|projects)(?:\/([\w.-]+))?(?:\/(models|rotate|usage))?$/.exec(pathname);
   if (!match) throw new HttpError(404, "接口不存在。", "not_found");
   const [, resource, id, action] = match;
 
@@ -107,6 +123,9 @@ export async function handleAdmin(request, response, url, context) {
   }
   if (resource === "projects" && id && action === "rotate" && method === "POST") {
     return json(response, 200, store.rotateProjectKey(id));
+  }
+  if (resource === "projects" && id && action === "usage" && method === "GET") {
+    return json(response, 200, { days: store.getProjectUsageHistory(id, context.now?.()) });
   }
   if (!action && ((!id && method === "POST") || (id && method === "PATCH"))) {
     const input = await readJson(request, 64 * 1024);

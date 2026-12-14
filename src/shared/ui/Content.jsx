@@ -14,9 +14,9 @@ export function Heading({ view, action }) {
   );
 }
 
-export function Panel({ title, action, children }) {
+export function Panel({ title, action, className = "", children }) {
   return (
-    <section className="panel">
+    <section className={className ? `panel ${className}` : "panel"}>
       {title && <header className="panel-heading"><h2>{title}</h2>{action}</header>}
       {children}
     </section>

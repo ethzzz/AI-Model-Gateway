@@ -1,4 +1,4 @@
-import { numberFormat } from "../../shared/format.js";
+import { formatMoney, numberFormat } from "../../shared/format.js";
 import { Button, ViewLink } from "../../shared/ui/Buttons.jsx";
 import { Badge, Empty, Heading, Panel, Table } from "../../shared/ui/Content.jsx";
 
@@ -20,8 +20,9 @@ function BudgetBar({ label, used, limit }) {
 
 function ProjectQuotaCell({ project }) {
   const { rpmLimit, dailyTokenLimit, monthlyTokenLimit } = project;
-  const usage = project.usage ?? { dayTokens: 0, monthTokens: 0 };
+  const usage = project.usage ?? { dayTokens: 0, monthTokens: 0, dayCost: 0, monthCost: 0 };
   const hasLimit = rpmLimit !== null || dailyTokenLimit !== null || monthlyTokenLimit !== null;
+  const hasCost = (usage.dayCost ?? 0) > 0 || (usage.monthCost ?? 0) > 0;
 
   if (!hasLimit) {
     return (
@@ -30,6 +31,11 @@ function ProjectQuotaCell({ project }) {
         {(usage.dayTokens > 0 || usage.monthTokens > 0) && (
           <small className="muted">
             日 {numberFormat.format(usage.dayTokens)} · 月 {numberFormat.format(usage.monthTokens)}
+          </small>
+        )}
+        {hasCost && (
+          <small className="muted mono">
+            预估 日 {formatMoney(usage.dayCost)} · 月 {formatMoney(usage.monthCost)}
           </small>
         )}
       </div>
@@ -41,6 +47,11 @@ function ProjectQuotaCell({ project }) {
       {rpmLimit !== null && <Badge tone="mono">RPM {numberFormat.format(rpmLimit)}</Badge>}
       {dailyTokenLimit !== null && <BudgetBar label="今日" used={usage.dayTokens} limit={dailyTokenLimit} />}
       {monthlyTokenLimit !== null && <BudgetBar label="本月" used={usage.monthTokens} limit={monthlyTokenLimit} />}
+      {hasCost && (
+        <small className="muted mono">
+          预估 日 {formatMoney(usage.dayCost)} · 月 {formatMoney(usage.monthCost)}
+        </small>
+      )}
     </div>
   );
 }
@@ -65,6 +76,7 @@ export function ProjectsPage({ state, openDialog }) {
                 <td><Badge tone={project.active ? "green" : ""}>{project.active ? "启用" : "停用"}</Badge></td>
                 <td><div className="row-actions">
                   <Button tone="quiet" onClick={() => openDialog({ kind: "access", project })}>接入示例</Button>
+                  <Button tone="quiet" onClick={() => openDialog({ kind: "project-usage", project })}>用量趋势</Button>
                   <Button tone="quiet" onClick={() => openDialog({ kind: "project", project })}>编辑</Button>
                   <Button tone="quiet" onClick={() => openDialog({ kind: "rotate", project })}>轮换密钥</Button>
                   <Button tone="quiet danger" onClick={() => openDialog({ kind: "delete", resource: "projects", id: project.id, name: project.name })}>删除</Button>

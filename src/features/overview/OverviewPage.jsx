@@ -1,5 +1,5 @@
 import { CallTable } from "../activity/CallTable.jsx";
-import { numberFormat } from "../../shared/format.js";
+import { formatMoney, numberFormat } from "../../shared/format.js";
 import { baseUrl } from "../../shared/gatewayApi.js";
 import { Button, Icon, ViewLink } from "../../shared/ui/Buttons.jsx";
 import { Empty, Heading, Panel } from "../../shared/ui/Content.jsx";
@@ -11,7 +11,7 @@ function Metric({ label, value, icon, color, view, detail }) {
         <span className={`metric-icon ${color}`}><Icon name={icon} /></span>
         <span className="muted">{label}</span>
       </div>
-      <div className="metric-value">{numberFormat.format(value)}</div>
+      <div className="metric-value">{typeof value === "number" ? numberFormat.format(value) : value}</div>
       {detail && <span className="metric-detail muted">{detail}</span>}
     </a>
   );
@@ -70,6 +70,10 @@ export function OverviewPage({ state, copy, request, openDialog, notify }) {
         <Metric label="项目" value={projects.length} icon="key" color="amber" view="projects" />
         <Metric label="调用次数 · 近 24 小时" value={summary.requests} icon="log" color="green" view="activity"
           detail={summary.requests ? `${numberFormat.format(summary.succeeded)} 次成功` : ""} />
+        <Metric label="预估费用 · 近 24 小时" value={formatMoney(summary.cost ?? 0)} icon="log" color="violet" view="activity"
+          detail={summary.freeCalls > 0
+            ? `免费调用 ${numberFormat.format(summary.freeCalls)} 次`
+            : summary.pricedCalls > 0 ? `已核算 ${numberFormat.format(summary.pricedCalls)} 次` : "配置单价后自动核算"} />
       </div>
       <div className="overview-grid">
         <Panel title="最近调用" action={<ViewLink view="activity" tone="quiet">查看记录</ViewLink>}>

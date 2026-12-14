@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { calculateCallCost } from "../server/core.mjs";
 import { extractUsage } from "../server/proxy/adapters/openai.mjs";
 import { Store } from "../server/store/index.mjs";
 
@@ -62,4 +63,104 @@ test("store lists projects with aliases, filters calls, and prunes calls in batc
   const paged = store.queryCalls({ limit: 2, offset: 1 });
   assert.equal(paged.total, 5);
   assert.equal(paged.calls.length, 2);
+});
+
+test("calculateCallCost handles free, priced, unpriced, and input-only targets", () => {
+  assert.equal(calculateCallCost({ inputPrice: null, outputPrice: null }, { inputTokens: 1000, outputTokens: 500 }), null);
+  assert.equal(calculateCallCost({ inputPrice: 0, outputPrice: 0 }, { inputTokens: 1000, outputTokens: 500 }), 0);
+  assert.equal(calculateCallCost({ inputPrice: 0, outputPrice: 0 }, { tokens: null }), 0);
+  assert.equal(calculateCallCost({ inputPrice: 1, outputPrice: 2 }, { inputTokens: 500_000, outputTokens: 250_000 }), 1);
+  assert.equal(calculateCallCost({ inputPrice: 0.5, outputPrice: null }, { tokens: 200_000 }), 0.1);
+});
+
+test("store persists route strategy, pricing, call costs, project usage costs, and topology compatibility", (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "mgw-cost-"));
+  const store = new Store(dir, "22".repeat(32));
+  context.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const p1 = store.saveProvider({ name: "GLM", preset: "zhipu", apiKey: "k1" });
+  const p2 = store.saveProvider({ name: "SiliconFlow", preset: "siliconflow", apiKey: "k2" });
+  store.saveRoute({
+    alias: "free-pool",
+    api: "chat/completions",
+    providerId: p1.id,
+    upstreamModel: "glm-4.5-flash",
+    strategy: "round_robin",
+    inputPrice: 0,
+    outputPrice: 0,
+    fallbacks: [{ providerId: p2.id, upstreamModel: "Qwen/Qwen2.5-7B-Instruct", inputPrice: 0, outputPrice: 0 }],
+  });
+  store.saveRoute({
+    alias: "paid-chat",
+    api: "chat/completions",
+    providerId: p1.id,
+    upstreamModel: "glm-4-plus",
+    inputPrice: 2,
+    outputPrice: 8,
+  });
+
+  const proj = store.saveProject({ name: "App", aliases: ["free-pool", "paid-chat"] });
+  const now = Date.now();
+  store.recordCall({
+    time: now,
+    project: "App",
+    alias: "free-pool",
+    provider: "GLM",
+    api: "chat/completions",
+    status: 200,
+    duration: 120,
+    tokens: 500,
+    inputTokens: 300,
+    outputTokens: 200,
+    cost: 0,
+  });
+  store.recordCall({
+    time: now + 1,
+    project: "App",
+    alias: "paid-chat",
+    provider: "GLM",
+    api: "chat/completions",
+    status: 200,
+    duration: 240,
+    tokens: 1500,
+    inputTokens: 1000,
+    outputTokens: 500,
+    cost: 0.006,
+  });
+  store.recordProjectUsage(proj.id, { requests: 1, tokens: 500, cost: 0 }, now);
+  store.recordProjectUsage(proj.id, { requests: 1, tokens: 1500, cost: 0.006 }, now);
+
+  const state = store.state(now);
+  assert.equal(state.summary.cost, 0.006);
+  assert.equal(state.summary.pricedCalls, 2);
+  assert.equal(state.summary.freeCalls, 1);
+
+  const usage = store.getProjectUsage(proj.id, now);
+  assert.equal(usage.dayCost, 0.006);
+  assert.equal(usage.monthCost, 0.006);
+
+  const history = store.getProjectUsageHistory(proj.id, now);
+  assert.equal(history.at(-1).cost, 0.006);
+
+  // Topology export & import preserves strategy and pricing, and stays compatible with legacy v2 exports.
+  const exported = store.exportTopology();
+  const exportedPool = exported.routes.find((r) => r.alias === "free-pool");
+  assert.equal(exportedPool.strategy, "round_robin");
+  assert.equal(exportedPool.inputPrice, 0);
+  assert.equal(exportedPool.fallbacks[0].outputPrice, 0);
+
+  const dir2 = mkdtempSync(join(tmpdir(), "mgw-cost-import-"));
+  const store2 = new Store(dir2, "33".repeat(32));
+  context.after(() => {
+    store2.close();
+    rmSync(dir2, { recursive: true, force: true });
+  });
+  store2.importTopology(exported);
+  const importedPool = store2.state().routes.find((r) => r.alias === "free-pool");
+  assert.equal(importedPool.strategy, "round_robin");
+  assert.equal(importedPool.inputPrice, 0);
+  assert.equal(importedPool.fallbacks[0].outputPrice, 0);
 });

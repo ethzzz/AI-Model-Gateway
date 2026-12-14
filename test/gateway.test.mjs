@@ -215,9 +215,12 @@ test("projects switch upstreams, preserve stream data, and can revoke credential
   assert.equal((await playground({ ...chatPreview, model: "embed-default", api: "embeddings", payload: { input: "denied" } })).status, 404);
   assert.equal((await playground({ ...chatPreview, api: "responses" })).status, 400);
   assert.equal((await playground({ ...chatPreview, payload: [] })).status, 400);
+  const oldRoute = await playground({ ...chatPreview, expectedTargets: [[first.id, "old-model"]] });
+  assert.equal(oldRoute.status, 409);
+  assert.equal((await oldRoute.json()).error.code, "debug_route_changed");
   assert.equal(seen.length, beforeUnauthorized);
 
-  const preview = await playground(chatPreview);
+  const preview = await playground({ ...chatPreview, expectedTargets: [[second.id, "next-model"]] });
   assert.equal(preview.status, 200);
   assert.equal(preview.headers.get("content-type"), "text/event-stream; charset=utf-8");
   assert.equal(await preview.text(), sse);
@@ -239,6 +242,117 @@ test("projects switch upstreams, preserve stream data, and can revoke credential
   assert.ok(current.calls.some((call) => call.project === "Docs · 调试" && call.alias === "chat-default"));
   assert.equal(current.calls.filter((call) => call.project === "Docs").length, 6);
   assert.ok(hookEvents.length >= 12);
+});
+
+test("playground cases scope requests and reviews to the project and retain distinct baseline and latest runs", async (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "mgw-playground-cases-"));
+  const masterKey = "bb".repeat(32);
+  const store = new Store(directory, masterKey);
+  const adminToken = "test-only-playground-cases-token";
+  const server = createGateway({ store, adminToken, now: () => 12345 });
+  const origin = await listen(server);
+  context.after(async () => {
+    await close(server);
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const provider = store.saveProvider({ name: "Mock", preset: "custom", baseUrl: "http://127.0.0.1:9090/v1" });
+  store.saveRoute({ alias: "alpha", api: "chat/completions", providerId: provider.id, upstreamModel: "initial" });
+  store.saveRoute({ alias: "beta", api: "responses", providerId: provider.id, upstreamModel: "other" });
+  const project = store.saveProject({ name: "Case project", aliases: ["alpha", "beta"] });
+  const unrelated = store.saveProject({ name: "Other project", aliases: ["beta"] });
+  const projectPath = `/admin/projects/${project.id}/playground-cases`;
+  const otherPath = `/admin/projects/${unrelated.id}/playground-cases`;
+  const request = (path, method = "GET", body, token = adminToken) => fetch(new URL(path, origin), {
+    method,
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const input = {
+    name: "Regression",
+    sides: {
+      a: { model: "alpha", api: "chat/completions", payload: { messages: [{ role: "user", content: "Saved prompt" }], temperature: 0.2 } },
+      b: { model: "beta", api: "responses", payload: { input: "Saved prompt", max_output_tokens: 256, stream: true } },
+    },
+  };
+  assert.equal((await request(projectPath, "GET", undefined, project.apiKey)).status, 401);
+  assert.equal((await request(otherPath, "POST", input)).status, 400);
+  const created = await request(projectPath, "POST", input);
+  assert.equal(created.status, 201);
+  const entry = await created.json();
+  assert.deepEqual(entry.sides, input.sides);
+  assert.equal(entry.baseline, null);
+  assert.equal(entry.latest, null);
+  const casePath = `${projectPath}/${entry.id}`;
+  assert.equal((await request(`${otherPath}/${entry.id}`)).status, 404);
+  assert.deepEqual((await (await request(otherPath)).json()).cases, []);
+
+  const example = (text, model) => ({ text, raw: "not saved", meta: {
+    outcome: "success", provider: "Mock", model, fallback: model === "fallback", duration: 60, ttft: 20,
+    usage: { input: 5, output: 3, total: 8 },
+  } });
+  const first = { id: "a".repeat(32), results: { a: example("Initial A", "initial"), b: example("Initial B", "other") } };
+  const second = { id: "b".repeat(32), results: { a: example("New A", "fallback"), b: example("New B", "other") } };
+  const recorded = await (await request(`${casePath}/runs`, "POST", first)).json();
+  assert.equal(recorded.latest.id, first.id);
+  assert.equal(recorded.latest.results.a.raw, undefined);
+  assert.equal((await request(`${casePath}/runs`, "POST", first)).status, 200);
+  assert.equal((await request(`${casePath}/runs`, "POST", { ...second, id: first.id })).status, 409);
+  const setBaseline = await (await request(`${casePath}/runs/${first.id}`, "PATCH", { verdict: "passed", baseline: true })).json();
+  const batches = projectPath + "/batches";
+  const rules = { keyword: "New", duration: 0, tokens: 25 };
+  assert.equal((await request(casePath, "PATCH", { duration: -1 })).status, 400);
+  assert.equal((await request(casePath, "PATCH", { expected: "true" })).status, 400);
+  assert.equal((await request(otherPath + "/" + entry.id, "PATCH", rules)).status, 404);
+  assert.deepEqual((await (await request(casePath, "PATCH", rules)).json()).rules, rules);
+  const start = { ids: [entry.id] };
+  assert.equal((await request(batches, "POST", { ids: [entry.id, "unknown"] })).status, 404);
+  assert.deepEqual((await (await request(batches)).json()).batches, []);
+  const batch = await (await request(batches, "POST", start)).json();
+  const batchPath = batches + "/" + batch.batchId;
+  assert.deepEqual(batch.rows[0].rules, rules);
+  await request(casePath, "PATCH", {});
+  assert.deepEqual((await (await request(batchPath)).json()).rows[0].rules, rules);
+  second.results.a.meta.checks = [{ status: "fail", label: "总耗时增幅 ≤ 0%" }];
+  assert.equal(batch.rows[0].baseline.results.a.meta.duration, 60);
+  assert.equal((await request(otherPath + "/batches/" + batch.batchId)).status, 404);
+  assert.equal((await request(otherPath + "/batches/" + batch.batchId + "/" + entry.id)).status, 404);
+  assert.equal(setBaseline.baseline.verdict, "passed");
+  assert.equal((await request(`${otherPath}/${entry.id}/runs/${first.id}`, "PATCH", { verdict: "failed" })).status, 404);
+  const rerun = await (await request(`${casePath}/runs`, "POST", { ...second, batchId: batch.batchId })).json();
+  assert.equal(rerun.recorded.id, second.id);
+  assert.equal(rerun.baseline.results.a.text, "Initial A");
+  assert.equal(rerun.latest.results.a.text, "New A");
+  assert.equal(rerun.latest.results.a.meta.model, "fallback");
+  assert.equal(rerun.latest.results.a.meta.fallback, true);
+  assert.equal(rerun.latest.results.a.meta.ttft, 20);
+  assert.equal(rerun.latest.results.a.meta.usage.total, 8);
+  const olderRetry = await (await request(`${casePath}/runs`, "POST", first)).json();
+  assert.equal(olderRetry.latest.id, second.id);
+  assert.equal(olderRetry.recorded.id, first.id);
+  await request(`${casePath}/runs/${second.id}`, "PATCH", { baseline: true });
+  const historical = await (await request(batchPath + "/" + entry.id)).json();
+  assert.equal(historical.baseline.results.a.text, "Initial A");
+  assert.equal(historical.current.results.a.text, "New A");
+  assert.deepEqual(historical.current.results.a.meta.checks, second.results.a.meta.checks);
+  assert.equal((await (await request(batchPath)).json()).rows[0].current.results.a.meta.model, "fallback");
+  const next = await (await request(batches, "POST", start)).json();
+  assert.deepEqual(next.rows[0].rules, {});
+  assert.equal(next.rows[0].baseline.results.a.meta.model, "fallback");
+  const stopped = await (await request(batches + "/" + next.batchId, "PATCH", { items: [{ id: entry.id, status: "stopped" }] })).json();
+  assert.equal(stopped.rows[0].status, "stopped");
+  assert.deepEqual((await (await request(batches)).json()).batches.map((batch) => batch.completed), [0, 1]);
+  await request(`${casePath}/runs/${first.id}`, "PATCH", { baseline: true });
+  assert.equal((await request(`${casePath}/runs/${second.id}`, "PATCH", { verdict: "failed" })).status, 200);
+  const reopened = new Store(directory, masterKey);
+  try {
+    const saved = reopened.playgroundCases.detail(project.id, entry.id);
+    assert.equal(saved.latest.verdict, "failed");
+    assert.equal(saved.baseline.id, first.id);
+    assert.equal(reopened.database.get("SELECT count(*) AS total FROM playground_case_runs").total, 2);
+  } finally {
+    reopened.close();
+  }
 });
 
 test("console sessions are isolated to the configured HTTPS origin and expire or revoke", async (context) => {
@@ -403,6 +517,28 @@ test("gateway enforces project RPM and daily token quotas over HTTP with standar
   assert.equal(rpmBlocked.status, 429);
   assert.equal((await rpmBlocked.json()).error.code, "project_rpm_limit_exceeded");
   assert.ok(Number(rpmBlocked.headers.get("retry-after")) >= 1);
+
+  store.recordProjectUsage(project.id, { tokens: 25 }, Date.UTC(2026, 10, 9, 23, 59));
+  store.recordProjectUsage(project.id, { tokens: 500 }, Date.UTC(2026, 10, 8, 23, 59));
+  const paused = await callAdmin("/projects", "POST", { name: "Paused", aliases: ["chat"], active: false });
+  store.recordProjectUsage(paused.id, { tokens: 30 }, currentTime);
+
+  const usagePath = `/projects/${project.id}/usage`;
+  const { days } = await callAdmin(usagePath);
+  assert.equal(days.length, 30);
+  assert.deepEqual(days[1], { date: "2026-11-10", requests: 0, tokens: 0, cost: 0 });
+  assert.deepEqual(days.filter((day) => day.requests || day.tokens), [
+    { date: "2026-11-09", requests: 1, tokens: 25, cost: 0 },
+    { date: "2026-12-08", requests: 2, tokens: 120, cost: 0 },
+  ]);
+  const pausedUsage = await callAdmin(`/projects/${paused.id}/usage`);
+  assert.deepEqual(pausedUsage.days.at(-1), { date: "2026-12-08", requests: 1, tokens: 30, cost: 0 });
+  const missing = await callAdmin("/projects/missing/usage");
+  assert.equal(missing.error.code, "project_not_found");
+  const unauthorized = await fetch(new URL(`/admin${usagePath}`, origin), {
+    headers: { Authorization: `Bearer ${project.apiKey}` },
+  });
+  assert.equal(unauthorized.status, 401);
 });
 
 test("gateway fails over to fallback targets on retryable errors, respects cooldown, and skips failover on 400", async (context) => {
@@ -482,6 +618,11 @@ test("gateway fails over to fallback targets on retryable errors, respects coold
   });
   const project = await callAdmin("/projects", "POST", { name: "HAApp", aliases: ["chat-ha"] });
 
+  const unauthorizedHealth = await fetch(new URL("/admin/route-health", origin), {
+    headers: { Authorization: `Bearer ${project.apiKey}` },
+  });
+  assert.equal(unauthorizedHealth.status, 401);
+
   const sendChat = (extra = {}) => fetch(new URL("/v1/chat/completions", origin), {
     method: "POST",
     headers: { Authorization: `Bearer ${project.apiKey}`, "Content-Type": "application/json" },
@@ -494,11 +635,25 @@ test("gateway fails over to fallback targets on retryable errors, respects coold
   assert.equal(first.headers.get("x-gateway-fallback"), "1");
   assert.equal((await first.json()).source, "backup");
 
+  const primaryHealth = { providerId: primary.id, upstreamModel: "primary-model", failures: 0, cooldownUntil: null };
+  const backupHealth = { providerId: backup.id, upstreamModel: "backup-model", failures: 0, cooldownUntil: null };
+  const afterFirstFailure = await callAdmin("/route-health");
+  assert.deepEqual(afterFirstFailure, {
+    checkedAt: currentTime,
+    routes: [{ alias: "chat-ha", targets: [{ ...primaryHealth, failures: 1 }, backupHealth] }],
+  });
+
   // 2nd request (SSE): primary returns 429 again (hits failureThreshold=2 -> enters cooldown) -> falls back to backup SSE.
   const second = await sendChat({ stream: true });
   assert.equal(second.status, 200);
   assert.equal(second.headers.get("x-gateway-fallback"), "1");
   assert.equal(await second.text(), sseBody);
+
+  const duringCooldown = await callAdmin("/route-health");
+  assert.deepEqual(duringCooldown.routes[0].targets, [
+    { ...primaryHealth, failures: 2, cooldownUntil: currentTime + 30_000 },
+    backupHealth,
+  ]);
 
   // 3rd request: primary is cooling down, so gateway routes directly to backup without hitting primary!
   const hitsBefore = hits.length;
@@ -510,6 +665,8 @@ test("gateway fails over to fallback targets on retryable errors, respects coold
 
   // Advance time past cooldown and verify primary is restored.
   currentTime += 31_000;
+  const afterCooldown = await callAdmin("/route-health");
+  assert.deepEqual(afterCooldown.routes[0].targets, [primaryHealth, backupHealth]);
   primaryMode = "ok";
   const recovered = await sendChat();
   assert.equal(recovered.status, 200);
@@ -549,6 +706,41 @@ test("gateway fails over to fallback targets on retryable errors, respects coold
   assert.equal(fallbackPage.total, 3);
   assert.equal(fallbackPage.calls.length, 2);
   assert.equal(fallbackPage.calls.every((c) => c.fallback === 1), true);
+
+  const debugChat = (stream = false) => fetch(new URL("/admin/playground", origin), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "chat-ha", projectId: project.id, payload: { messages: [{ role: "user", content: "debug" }], stream } }),
+  });
+  primaryMode = "rate_limit";
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const debug = await debugChat();
+    assert.equal(debug.headers.get("x-gateway-fallback"), "1");
+    assert.equal(debug.headers.get("x-gateway-upstream-provider"), "Backup");
+    assert.equal(debug.headers.get("x-gateway-upstream-model"), "backup-model");
+    assert.ok(debug.headers.get("x-request-id"));
+    assert.equal((await debug.json()).source, "backup");
+  }
+  const beforeDebugStream = hits.length;
+  const debugStream = await debugChat(true);
+  assert.equal(await debugStream.text(), sseBody);
+  assert.equal(debugStream.headers.get("x-gateway-fallback"), "1");
+  assert.equal(debugStream.headers.get("x-gateway-upstream-model"), "backup-model");
+  assert.equal(hits.length - beforeDebugStream, 1);
+  assert.deepEqual((await callAdmin("/route-health")).routes[0].targets, [primaryHealth, backupHealth]);
+
+  currentTime += 31_000;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const production = await sendChat();
+    assert.equal((await production.json()).source, "backup");
+    assert.equal(production.headers.get("x-gateway-upstream-provider"), null);
+  }
+  primaryMode = "ok";
+  const independentDebug = await debugChat();
+  assert.equal((await independentDebug.json()).source, "primary");
+  assert.equal(independentDebug.headers.get("x-gateway-fallback"), null);
+  const stillCooling = await sendChat();
+  assert.equal((await stillCooling.json()).source, "backup");
 });
 
 test("gateway proxies Anthropic /v1/messages with x-api-key auth, custom headers, and SSE token accumulation", async (context) => {
@@ -688,12 +880,12 @@ test("gateway proxies Anthropic /v1/messages with x-api-key auth, custom headers
   const projState = state.projects.find((p) => p.id === project.id);
   assert.equal(projState.usage.dayTokens, 90);
 
-  // Admin export/import roundtrip over HTTP preserves secrets and merges cleanly.
+  // The export omits credentials; re-importing preserves the configured upstream credentials.
   const exported = await callAdmin("/export");
-  assert.equal(exported.version, 1);
+  assert.equal(exported.version, 2);
   assert.equal(exported.providers.length, 1);
   assert.equal(exported.routes.length, 1);
-  assert.doesNotMatch(JSON.stringify(exported), /sk-ant-upstream-secret/);
+  assert.doesNotMatch(JSON.stringify(exported), /sk-ant-upstream-secret|customHeaders|core-ai/);
 
   exported.projects[0].rpmLimit = 25;
   const imported = await callAdmin("/import", "POST", exported);
@@ -702,4 +894,5 @@ test("gateway proxies Anthropic /v1/messages with x-api-key auth, custom headers
   assert.equal(imported.projects.updated, 1);
   assert.equal(imported.createdKeys.length, 0);
   assert.equal(store.getProvider(claude.id).apiKey, "sk-ant-upstream-secret");
+  assert.deepEqual(store.getProvider(claude.id).customHeaders, { "X-Team": "core-ai" });
 });

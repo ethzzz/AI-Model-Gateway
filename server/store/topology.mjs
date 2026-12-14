@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { APIS, HttpError, optionalPositiveInt, PROVIDERS, providerUrl, requiredText } from "../core.mjs";
+import { APIS, HttpError, optionalNonNegativeNumber, optionalPositiveInt, PROVIDERS, providerUrl, ROUTE_STRATEGIES, requiredText } from "../core.mjs";
 
+const TOPOLOGY_VERSION = 2;
 const MAX_ITEMS = 200;
 const MAX_FALLBACKS = 5;
 const MAX_CUSTOM_HEADERS = 16;
@@ -46,21 +47,28 @@ function normalizeHeaders(raw) {
 
 export function exportTopology(store) {
   return {
-    version: 1,
+    version: TOPOLOGY_VERSION,
     exportedAt: new Date().toISOString(),
-    providers: store.providers.list().map(({ id, name, preset, baseUrl, customHeaders }) => ({
+    providers: store.providers.list().map(({ id, name, preset, baseUrl }) => ({
       id,
       name,
       preset,
       baseUrl,
-      customHeaders: customHeaders ?? {},
     })),
-    routes: store.routes.list().map(({ alias, api, providerId, upstreamModel, fallbacks }) => ({
+    routes: store.routes.list().map(({ alias, api, providerId, upstreamModel, strategy, inputPrice, outputPrice, fallbacks }) => ({
       alias,
       api,
       providerId,
       upstreamModel,
-      fallbacks: fallbacks ?? [],
+      strategy: strategy ?? "priority",
+      inputPrice: inputPrice ?? null,
+      outputPrice: outputPrice ?? null,
+      fallbacks: (fallbacks ?? []).map((fb) => ({
+        providerId: fb.providerId,
+        upstreamModel: fb.upstreamModel,
+        inputPrice: fb.inputPrice ?? null,
+        outputPrice: fb.outputPrice ?? null,
+      })),
     })),
     projects: store.projects.list().map(({ id, name, active, aliases, rpmLimit, dailyTokenLimit, monthlyTokenLimit }) => ({
       id,
@@ -78,8 +86,8 @@ export function importTopology(store, input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new HttpError(400, "导入内容必须为 JSON 对象。");
   }
-  if (input.version !== 1) {
-    throw new HttpError(400, "不支持的拓扑配置版本，请使用 version = 1 的导出文件。");
+  if (input.version !== 1 && input.version !== TOPOLOGY_VERSION) {
+    throw new HttpError(400, `不支持的拓扑配置版本，请使用版本 1 或 ${TOPOLOGY_VERSION} 的导出文件。`);
   }
   const providersInput = input.providers ?? [];
   const routesInput = input.routes ?? [];
@@ -112,13 +120,13 @@ export function importTopology(store, input) {
       }
       const presetInfo = PROVIDERS[preset];
       const baseUrl = presetInfo.baseUrl ?? providerUrl(item.baseUrl);
-      const customHeaders = normalizeHeaders(item.customHeaders);
 
       const existing = db.get("SELECT * FROM providers WHERE id = ?", id);
-      let encryptedKey = existing?.encryptedKey ?? null;
-      if (existing && encryptedKey && new URL(existing.baseUrl).origin !== new URL(baseUrl).origin) {
-        encryptedKey = null;
-      }
+      const sameOrigin = existing && new URL(existing.baseUrl).origin === new URL(baseUrl).origin;
+      const encryptedKey = sameOrigin ? existing.encryptedKey : null;
+      const customHeaders = input.version === 1
+        ? normalizeHeaders(item.customHeaders)
+        : (sameOrigin ? existing.customHeaders : null);
 
       db.run(`
         INSERT INTO providers (id, name, preset, baseUrl, encryptedKey, customHeaders)
@@ -148,6 +156,14 @@ export function importTopology(store, input) {
       }
       const providerId = requiredText(item.providerId, "主供应商 ID", 80);
       const upstreamModel = requiredText(item.upstreamModel, "上游模型 ID", 200);
+      const strategy = item.strategy === undefined || item.strategy === null || item.strategy === ""
+        ? "priority"
+        : item.strategy;
+      if (typeof strategy !== "string" || !Object.hasOwn(ROUTE_STRATEGIES, strategy)) {
+        throw new HttpError(400, `路由「${alias}」的调度策略无效。`);
+      }
+      const inputPrice = optionalNonNegativeNumber(item.inputPrice, `路由「${alias}」输入单价`);
+      const outputPrice = optionalNonNegativeNumber(item.outputPrice, `路由「${alias}」输出单价`);
       if (!db.get("SELECT 1 FROM providers WHERE id = ?", providerId)) {
         throw new HttpError(400, `路由「${alias}」引用的主供应商不存在。`);
       }
@@ -163,6 +179,8 @@ export function importTopology(store, input) {
         }
         const fbProviderId = requiredText(fb.providerId, "备用供应商 ID", 80);
         const fbModel = requiredText(fb.upstreamModel, "备用模型 ID", 200);
+        const fbInputPrice = optionalNonNegativeNumber(fb.inputPrice, `路由「${alias}」备用上游 #${idx + 1} 输入单价`);
+        const fbOutputPrice = optionalNonNegativeNumber(fb.outputPrice, `路由「${alias}」备用上游 #${idx + 1} 输出单价`);
         if (!db.get("SELECT 1 FROM providers WHERE id = ?", fbProviderId)) {
           throw new HttpError(400, `路由「${alias}」的备用供应商不存在。`);
         }
@@ -171,28 +189,28 @@ export function importTopology(store, input) {
           throw new HttpError(400, `路由「${alias}」包含重复的上游目标。`);
         }
         seenTargets.add(key);
-        return { priority: idx + 1, providerId: fbProviderId, upstreamModel: fbModel };
+        return { priority: idx + 1, providerId: fbProviderId, upstreamModel: fbModel, inputPrice: fbInputPrice, outputPrice: fbOutputPrice };
       });
 
       const existing = db.get("SELECT 1 FROM routes WHERE alias = ?", alias);
       if (existing) {
         db.run(
-          "UPDATE routes SET api = ?, providerId = ?, upstreamModel = ? WHERE alias = ?",
-          item.api, providerId, upstreamModel, alias,
+          "UPDATE routes SET api = ?, providerId = ?, upstreamModel = ?, strategy = ?, inputPrice = ?, outputPrice = ? WHERE alias = ?",
+          item.api, providerId, upstreamModel, strategy, inputPrice, outputPrice, alias,
         );
         db.run("DELETE FROM route_fallbacks WHERE alias = ?", alias);
         summary.routes.updated += 1;
       } else {
         db.run(
-          "INSERT INTO routes VALUES (?, ?, ?, ?, ?)",
-          alias, item.api, Math.floor(Date.now() / 1000), providerId, upstreamModel,
+          "INSERT INTO routes (alias, api, createdAt, providerId, upstreamModel, strategy, inputPrice, outputPrice) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          alias, item.api, Math.floor(Date.now() / 1000), providerId, upstreamModel, strategy, inputPrice, outputPrice,
         );
         summary.routes.created += 1;
       }
       for (const fb of fallbacks) {
         db.run(
-          "INSERT INTO route_fallbacks (alias, priority, providerId, upstreamModel) VALUES (?, ?, ?, ?)",
-          alias, fb.priority, fb.providerId, fb.upstreamModel,
+          "INSERT INTO route_fallbacks (alias, priority, providerId, upstreamModel, inputPrice, outputPrice) VALUES (?, ?, ?, ?, ?, ?)",
+          alias, fb.priority, fb.providerId, fb.upstreamModel, fb.inputPrice, fb.outputPrice,
         );
       }
     }

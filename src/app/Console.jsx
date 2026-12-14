@@ -25,6 +25,7 @@ export function Console({ session, logout, expire }) {
   const [view, setView] = useState(readView);
   const [dialog, setDialog] = useState(null);
   const [feedback, setFeedback] = useState(null);
+  const [playgroundWorkspace, setPlaygroundWorkspace] = useState(() => ({ projectId: "", tab: null, projects: new Map() }));
   const refreshCount = useRef(0);
 
   useEffect(() => {
@@ -87,7 +88,8 @@ export function Console({ session, logout, expire }) {
 
   return (
     <ConsoleLayout view={view} onRefresh={refreshView} onLogout={() => logout().catch((error) => notify(error.message, true))} overlay={overlay}>
-      <Page state={state} openDialog={openDialog} request={request} copy={copy} notify={notify} />
+      <Page state={state} openDialog={openDialog} request={request} copy={copy} notify={notify}
+        playgroundWorkspace={playgroundWorkspace} setPlaygroundWorkspace={setPlaygroundWorkspace} />
     </ConsoleLayout>
   );
 }

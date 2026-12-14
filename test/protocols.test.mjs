@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { extractAnthropicUsage } from "../server/proxy/adapters/anthropic.mjs";
 import { resolveAdapter } from "../server/proxy/adapters/index.mjs";
+import { checkUpstream, summarizeUpstreamError } from "../server/proxy/adapters/openai.mjs";
 import { Store } from "../server/store/index.mjs";
 
 test("provider customHeaders validation blocks forbidden headers and CRLF injection", (context) => {
@@ -83,4 +84,27 @@ test("resolveAdapter selects anthropic vs openai-compatible and extractAnthropic
     extractAnthropicUsage({ type: "message_delta", usage: { output_tokens: 22 } }),
     { total: null, input: null, output: 22 },
   );
+});
+
+test("checkUpstream preserves upstream JSON error code/message and ignores HTML pages", async () => {
+  const rateLimited = new Response(
+    JSON.stringify({ error: { code: "1305", message: "该模型当前访问量过大，请您稍后再试" } }),
+    { status: 429, headers: { "Content-Type": "application/json" } },
+  );
+  await assert.rejects(
+    () => checkUpstream(rateLimited),
+    (err) => err.status === 429
+      && err.code === "upstream_rate_limit"
+      && err.message.includes("上游限流或额度不足")
+      && err.message.includes("1305: 该模型当前访问量过大"),
+  );
+
+  const htmlError = new Response("<html><body>502 Bad Gateway</body></html>", { status: 502 });
+  await assert.rejects(
+    () => checkUpstream(htmlError),
+    (err) => err.status === 502 && err.message === "上游请求失败（HTTP 502）。",
+  );
+
+  assert.equal(summarizeUpstreamError("{\"error\":{\"type\":\"rate_limit_error\",\"message\":\"too many requests\"}}"),
+    "rate_limit_error: too many requests");
 });

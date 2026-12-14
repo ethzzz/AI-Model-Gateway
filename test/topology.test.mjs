@@ -21,7 +21,7 @@ test("topology export excludes all secrets and imports cleanly into a fresh or e
     name: "DeepSeek Prod",
     preset: "deepseek",
     apiKey: "sk-super-secret-deepseek",
-    customHeaders: { "X-Env": "prod" },
+    customHeaders: { "X-Env": "prod", "X-Provider-Token": "test-header-value" },
   });
   const local = storeA.saveProvider({
     name: "Local Backup",
@@ -46,8 +46,8 @@ test("topology export excludes all secrets and imports cleanly into a fresh or e
 
   const exported = storeA.exportTopology();
   const serialized = JSON.stringify(exported);
-  assert.equal(exported.version, 1);
-  assert.doesNotMatch(serialized, /sk-super-secret-deepseek|sk-local-secret|encryptedKey|keyHash/);
+  assert.equal(exported.version, 2);
+  assert.doesNotMatch(serialized, /sk-super-secret-deepseek|sk-local-secret|encryptedKey|keyHash|customHeaders|test-header-value/);
   assert.equal(serialized.includes(proj.apiKey), false);
 
   // Import into fresh storeB.
@@ -58,6 +58,7 @@ test("topology export excludes all secrets and imports cleanly into a fresh or e
   assert.equal(firstImport.routes.created, 1);
   assert.equal(firstImport.projects.created, 1);
   assert.equal(firstImport.createdKeys.length, 1);
+  assert.deepEqual(storeB.getProvider(deepseek.id).customHeaders, {});
 
   const importedKey = firstImport.createdKeys[0].apiKey;
   const authed = storeB.authenticateProject(importedKey);
@@ -66,12 +67,19 @@ test("topology export excludes all secrets and imports cleanly into a fresh or e
   assert.equal(authed.dailyTokenLimit, 100_000);
   assert.equal(storeB.resolveRoute("chat-default", authed).targets.length, 2);
 
-  // Configure DeepSeek key on storeB, then re-import modified topology -> preserves keys!
   storeB.saveProvider({
     name: "DeepSeek Prod",
     preset: "deepseek",
     apiKey: "sk-storeb-key",
+    customHeaders: { "X-Env": "staging" },
   }, deepseek.id, true);
+  storeB.saveProvider({
+    name: "Local Backup",
+    preset: "custom",
+    baseUrl: "http://127.0.0.1:9000/v1",
+    apiKey: "sk-storeb-local",
+    customHeaders: { "X-Env": "staging" },
+  }, local.id, true);
 
   exported.projects[0].rpmLimit = 60;
   const secondImport = storeB.importTopology(exported);
@@ -80,7 +88,38 @@ test("topology export excludes all secrets and imports cleanly into a fresh or e
   assert.equal(secondImport.projects.updated, 1);
   assert.equal(secondImport.createdKeys.length, 0);
   assert.equal(storeB.getProvider(deepseek.id).apiKey, "sk-storeb-key");
+  assert.deepEqual(storeB.getProvider(deepseek.id).customHeaders, { "X-Env": "staging" });
   assert.equal(storeB.authenticateProject(importedKey).rpmLimit, 60);
+
+  const exportedLocal = exported.providers.find((provider) => provider.id === local.id);
+  exportedLocal.baseUrl = "http://127.0.0.1:9001/v1";
+  storeB.importTopology(exported);
+  const movedProvider = storeB.getProvider(local.id);
+  assert.equal(movedProvider.baseUrl, "http://127.0.0.1:9001/v1");
+  assert.equal(movedProvider.apiKey, null);
+  assert.deepEqual(movedProvider.customHeaders, {});
+});
+
+test("version 1 topology still imports explicitly configured custom headers", (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "mgw-topo-v1-"));
+  const store = new Store(dir, "cc".repeat(32));
+  context.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const customHeaders = { "X-Env": "legacy" };
+  store.importTopology({
+    version: 1,
+    providers: [{
+      id: "p1",
+      name: "Local",
+      preset: "custom",
+      baseUrl: "http://127.0.0.1:8080/v1",
+      customHeaders,
+    }],
+  });
+  assert.deepEqual(store.getProvider("p1").customHeaders, customHeaders);
 });
 
 test("topology import rolls back atomically on invalid references", (context) => {

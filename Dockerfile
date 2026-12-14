@@ -3,7 +3,8 @@ FROM node:24-bookworm-slim AS frontend
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
-COPY index.html vite.config.js ./
+COPY index.html vite.config.js tsconfig.json ./
+COPY server/ ./server/
 COPY src/ ./src/
 ARG VITE_GATEWAY_PROJECT_API_URL
 RUN npm run build

@@ -8,19 +8,29 @@ export function createUpstreamHealth({
   cooldownMs = 30_000,
 } = {}) {
   const states = new Map();
+  const roundRobinCursors = new Map();
+
+  function expired(entry, current) {
+    return entry.cooldownUntil > 0 && entry.cooldownUntil <= current;
+  }
 
   function getActiveCooldown(key, current) {
     const entry = states.get(key);
     if (!entry) return 0;
-    if (entry.cooldownUntil > current) return entry.cooldownUntil;
-    if (entry.cooldownUntil > 0 && entry.cooldownUntil <= current) {
-      // Cooldown expired: allow a half-open probe with reset failure count.
+    if (expired(entry, current)) {
       states.delete(key);
+      return 0;
     }
-    return 0;
+    return entry.cooldownUntil;
   }
 
   return {
+    getStatus(target, current = now()) {
+      const entry = states.get(targetKey(target));
+      if (!entry || expired(entry, current)) return { failures: 0, cooldownUntil: null };
+      return { failures: entry.failures, cooldownUntil: entry.cooldownUntil || null };
+    },
+
     isCooling(target) {
       return getActiveCooldown(targetKey(target), now()) > 0;
     },
@@ -29,19 +39,19 @@ export function createUpstreamHealth({
       states.delete(targetKey(target));
     },
 
-    markFailure(target) {
+    markFailure(target, { immediate = false } = {}) {
       const key = targetKey(target);
       const current = now();
       const entry = states.get(key) ?? { failures: 0, cooldownUntil: 0 };
       entry.failures += 1;
-      if (entry.failures >= failureThreshold) {
+      if (immediate || entry.failures >= failureThreshold) {
         entry.cooldownUntil = current + cooldownMs;
       }
       states.set(key, entry);
       return entry;
     },
 
-    orderTargets(targets) {
+    orderTargets(targets, { strategy = "priority", key = "" } = {}) {
       if (targets.length <= 1) return targets;
       const current = now();
       const healthy = [];
@@ -54,8 +64,15 @@ export function createUpstreamHealth({
           healthy.push(target);
         }
       }
+      let orderedHealthy = healthy;
+      if (strategy === "round_robin" && healthy.length > 1) {
+        const cursorKey = key || targets.map(targetKey).join("|");
+        const start = (roundRobinCursors.get(cursorKey) ?? 0) % healthy.length;
+        roundRobinCursors.set(cursorKey, (start + 1) % healthy.length);
+        orderedHealthy = [...healthy.slice(start), ...healthy.slice(0, start)];
+      }
       cooling.sort((a, b) => a.until - b.until);
-      return [...healthy, ...cooling.map((item) => item.target)];
+      return [...orderedHealthy, ...cooling.map((item) => item.target)];
     },
   };
 }

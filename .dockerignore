@@ -4,6 +4,7 @@
 !package-lock.json
 !index.html
 !vite.config.js
+!tsconfig.json
 !main.mjs
 !server/
 !server/**

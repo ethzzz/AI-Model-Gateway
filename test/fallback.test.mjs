@@ -55,8 +55,8 @@ test("routes persist ordered fallbacks, reject duplicates, and protect reference
 
   const listed = store.state().routes.find((r) => r.alias === "chat");
   assert.deepEqual(listed.fallbacks, [
-    { providerId: p2.id, upstreamModel: "m2" },
-    { providerId: p3.id, upstreamModel: "m3" },
+    { providerId: p2.id, upstreamModel: "m2", inputPrice: null, outputPrice: null },
+    { providerId: p3.id, upstreamModel: "m3", inputPrice: null, outputPrice: null },
   ]);
 
   const resolved = store.resolveRoute("chat", null);
@@ -112,4 +112,33 @@ test("upstream health tracker cools down failing targets and recovers after cool
   // Success immediately clears t2 cooldown.
   health.markSuccess(t2);
   assert.equal(health.isCooling(t2), false);
+});
+
+test("round_robin strategy rotates healthy pool targets and immediate cooldown skips rate-limited targets", () => {
+  let time = 2_000_000;
+  const health = createUpstreamHealth({ now: () => time, failureThreshold: 2, cooldownMs: 30_000 });
+  const t1 = { provider: { id: "p1", name: "GLM" }, upstreamModel: "glm-4.5-flash", isFallback: false };
+  const t2 = { provider: { id: "p2", name: "SiliconFlow" }, upstreamModel: "Qwen2.5-7B", isFallback: true };
+  const t3 = { provider: { id: "p3", name: "OpenRouter" }, upstreamModel: "llama:free", isFallback: true };
+
+  // Rotates through all 3 healthy targets in order.
+  assert.deepEqual(
+    health.orderTargets([t1, t2, t3], { strategy: "round_robin", key: "free-pool" }).map((t) => t.provider.name),
+    ["GLM", "SiliconFlow", "OpenRouter"],
+  );
+  assert.deepEqual(
+    health.orderTargets([t1, t2, t3], { strategy: "round_robin", key: "free-pool" }).map((t) => t.provider.name),
+    ["SiliconFlow", "OpenRouter", "GLM"],
+  );
+  assert.deepEqual(
+    health.orderTargets([t1, t2, t3], { strategy: "round_robin", key: "free-pool" }).map((t) => t.provider.name),
+    ["OpenRouter", "GLM", "SiliconFlow"],
+  );
+
+  // Immediate cooldown (e.g. 429) cools t1 after a single failure and keeps it at the tail.
+  health.markFailure(t1, { immediate: true });
+  assert.equal(health.isCooling(t1), true);
+  const nextOrder = health.orderTargets([t1, t2, t3], { strategy: "round_robin", key: "free-pool" });
+  assert.equal(nextOrder.at(-1).provider.name, "GLM");
+  assert.deepEqual(nextOrder.slice(0, 2).map((t) => t.provider.name), ["SiliconFlow", "OpenRouter"]);
 });

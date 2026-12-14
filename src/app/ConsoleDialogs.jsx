@@ -1,6 +1,7 @@
 import { ImportTopologyDialog } from "../features/overview/ImportTopologyDialog.jsx";
 import { ProjectFormDialog } from "../features/projects/ProjectFormDialog.jsx";
 import { ProjectAccessDialog, RotateKeyDialog } from "../features/projects/ProjectKeyDialogs.jsx";
+import { ProjectUsageDialog } from "../features/projects/ProjectUsageDialog.jsx";
 import { ProviderFormDialog } from "../features/providers/ProviderFormDialog.jsx";
 import { ProviderModelsDialog } from "../features/providers/ProviderModelsDialog.jsx";
 import { RouteFormDialog } from "../features/routes/RouteFormDialog.jsx";
@@ -37,6 +38,8 @@ export function ConsoleDialogs({ dialog, state, request, refresh, open, close, n
       return <RouteFormDialog {...surface} route={dialog.route} state={state} request={request} saved={saved} />;
     case "project":
       return <ProjectFormDialog {...surface} project={dialog.project} state={state} request={request} saved={saved} showKey={showKey} />;
+    case "project-usage":
+      return <ProjectUsageDialog {...surface} project={dialog.project} request={request} />;
     case "access":
       return <ProjectAccessDialog {...surface} project={dialog.project} apiKey={dialog.apiKey} state={state} copy={copy} />;
     case "rotate":
